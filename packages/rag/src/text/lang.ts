@@ -1,4 +1,4 @@
-const DEVANAGARI_LETTER = /[ऀ-ॣ॰-ॿ]/gu;
+const DEVANAGARI_LETTER = /(?=\p{L})\p{Script=Devanagari}/gu;
 const LETTER = /\p{L}/gu;
 
 /** Share of Devanagari letters among all letters: >=0.6 hi, <=0.1 en, else mixed. */
