@@ -19,6 +19,7 @@ export const ErrorCodeSchema = z.enum([
   "budget_exhausted",
   "not_found",
   "invalid_request",
+  "forbidden_origin",
   "internal",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
@@ -39,6 +40,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   budget_exhausted: "The daily capacity for this feature has been used up. Please try again tomorrow.",
   not_found: "We could not find what you asked for.",
   invalid_request: "That request was not valid. Please check it and try again.",
+  forbidden_origin: "This request came from a different website, so it was blocked.",
   internal: "Something went wrong on our side. Please try again.",
 };
 
