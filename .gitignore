@@ -1,0 +1,9 @@
+.superpowers/
+node_modules/
+.env
+.env.*
+!.env.example
+.turbo/
+.next/
+dist/
+coverage/
