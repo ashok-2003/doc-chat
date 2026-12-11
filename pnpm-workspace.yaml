@@ -15,10 +15,12 @@ catalog:
 
 # pnpm 12 refuses to run install scripts unless approved here.
 # Add a package here (name: true) only when it needs its install script; none do yet.
-# name: false records a script we checked and do not need (the install then stops failing on it).
+# `false` records a reviewed refusal: the package works without its script.
 allowBuilds:
   # testcontainers -> ssh2: optional native crypto and CPU-detection addons; the pure JS path works.
   cpu-features: false
   ssh2: false
-  # testcontainers -> dockerode -> protobufjs: postinstall only checks dependency versions.
+  # The script only checks the platform binary, which comes from esbuild's optional @esbuild/* package.
+  esbuild: false
+  # testcontainers -> dockerode -> protobufjs: the script only checks dependency versions.
   protobufjs: false
