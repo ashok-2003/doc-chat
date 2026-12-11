@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { withoutEmpty } from "./env.js";
 
 const Base = z.object({
   NODE_ENV: z.string().default("development"),
@@ -25,9 +26,13 @@ const Base = z.object({
   AI_PROVIDER: z.enum(["gemini", "fake"]),
   GEMINI_API_KEY: z.string().min(1).optional(),
   VOYAGE_API_KEY: z.string().min(1).optional(),
+  /** Endpoint put in signed file links, when the browser reaches the object store at another address than the API. */
+  S3_PUBLIC_ENDPOINT: z.string().min(1).optional(),
 });
 
 export const ApiConfigSchema = Base.superRefine((env, ctx) => {
+  if (env.AI_PROVIDER === "fake" && env.NODE_ENV === "production")
+    ctx.addIssue({ code: "custom", path: ["AI_PROVIDER"], message: "fake is not allowed in production" });
   if (env.AI_PROVIDER !== "gemini") return;
   for (const key of ["GEMINI_API_KEY", "VOYAGE_API_KEY"] as const) {
     if (!env[key]) ctx.addIssue({ code: "custom", path: [key], message: "required when AI_PROVIDER is gemini" });
@@ -37,7 +42,7 @@ export type ApiConfig = z.infer<typeof ApiConfigSchema>;
 
 /** Parses the environment. A failure names the variables at fault and never prints their values. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
-  const parsed = ApiConfigSchema.safeParse(env);
+  const parsed = ApiConfigSchema.safeParse(withoutEmpty(env));
   if (parsed.success) return parsed.data;
   const names = [...new Set(parsed.error.issues.map((issue) => issue.path.join(".")))];
   console.error(`Invalid or missing environment variables: ${names.join(", ")}`);

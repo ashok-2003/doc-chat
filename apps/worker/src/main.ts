@@ -1,4 +1,5 @@
 import { createProviders, createSpendGuard } from "@doc-chat/ai";
+import { withoutEmpty } from "@doc-chat/api/env";
 import { createS3Store } from "@doc-chat/api/object-store";
 import { createPool } from "@doc-chat/db";
 import { Redis } from "ioredis";
@@ -8,6 +9,7 @@ import { startWorker } from "./boss.js";
 import { pgCode } from "./errors.js";
 
 const Base = z.object({
+  NODE_ENV: z.string().default("development"),
   DATABASE_URL_RUNTIME: z.string().min(1),
   DATABASE_URL_MIGRATOR: z.string().min(1),
   REDIS_URL: z.string().min(1),
@@ -22,6 +24,8 @@ const Base = z.object({
   LOG_LEVEL: z.string().default("info"),
 });
 const ConfigSchema = Base.superRefine((env, ctx) => {
+  if (env.AI_PROVIDER === "fake" && env.NODE_ENV === "production")
+    ctx.addIssue({ code: "custom", path: ["AI_PROVIDER"], message: "fake is not allowed in production" });
   if (env.AI_PROVIDER !== "gemini") return;
   for (const key of ["GEMINI_API_KEY", "VOYAGE_API_KEY"] as const) {
     if (!env[key]) ctx.addIssue({ code: "custom", path: [key], message: "required when AI_PROVIDER is gemini" });
@@ -30,7 +34,7 @@ const ConfigSchema = Base.superRefine((env, ctx) => {
 
 /** Parses the environment. A failure names the variables at fault and never prints their values. */
 function loadConfig(env: NodeJS.ProcessEnv = process.env): z.infer<typeof ConfigSchema> {
-  const parsed = ConfigSchema.safeParse(env);
+  const parsed = ConfigSchema.safeParse(withoutEmpty(env));
   if (parsed.success) return parsed.data;
   const names = [...new Set(parsed.error.issues.map((issue) => issue.path.join(".")))];
   console.error(`Invalid or missing environment variables: ${names.join(", ")}`);

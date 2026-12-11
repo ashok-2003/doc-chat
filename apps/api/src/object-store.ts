@@ -26,17 +26,22 @@ export type S3Env = {
   S3_BUCKET: string;
   S3_ACCESS_KEY_ID: string;
   S3_SECRET_ACCESS_KEY: string;
+  /** Signed links use this endpoint when set (the browser may reach the store at another address than the server). */
+  S3_PUBLIC_ENDPOINT?: string | undefined;
 };
 
 const DELETE_BATCH = 1000;
 
 export function createS3Store(env: S3Env): ObjectStore {
-  const client = new S3Client({
-    endpoint: env.S3_ENDPOINT,
-    region: env.S3_REGION,
-    forcePathStyle: true, // MinIO and R2 both accept path-style addressing
-    credentials: { accessKeyId: env.S3_ACCESS_KEY_ID, secretAccessKey: env.S3_SECRET_ACCESS_KEY },
-  });
+  const clientFor = (endpoint: string) =>
+    new S3Client({
+      endpoint,
+      region: env.S3_REGION,
+      forcePathStyle: true, // MinIO and R2 both accept path-style addressing
+      credentials: { accessKeyId: env.S3_ACCESS_KEY_ID, secretAccessKey: env.S3_SECRET_ACCESS_KEY },
+    });
+  const client = clientFor(env.S3_ENDPOINT);
+  const signer = env.S3_PUBLIC_ENDPOINT ? clientFor(env.S3_PUBLIC_ENDPOINT) : client;
   const Bucket = env.S3_BUCKET;
 
   return {
@@ -71,7 +76,7 @@ export function createS3Store(env: S3Env): ObjectStore {
       }
     },
     signedUrl(key, seconds) {
-      return getSignedUrl(client, new GetObjectCommand({ Bucket, Key: key }), { expiresIn: seconds });
+      return getSignedUrl(signer, new GetObjectCommand({ Bucket, Key: key }), { expiresIn: seconds });
     },
   };
 }

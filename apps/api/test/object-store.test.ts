@@ -119,6 +119,18 @@ describe("memory and S3 stores agree", () => {
     expect(e2).not.toBeInstanceOf(ObjectNotFoundError);
   });
 
+  it("s3: signed links use S3_PUBLIC_ENDPOINT when set", async () => {
+    const store = createS3Store({
+      S3_ENDPOINT: "http://minio:9000",
+      S3_PUBLIC_ENDPOINT: "http://localhost:59100",
+      S3_REGION: "us-east-1",
+      S3_BUCKET: "test",
+      S3_ACCESS_KEY_ID: "x",
+      S3_SECRET_ACCESS_KEY: "y",
+    });
+    expect(new URL(await store.signedUrl("u/f.pdf", 60)).origin).toBe("http://localhost:59100");
+  });
+
   it("s3: deletes more than 1000 keys in batches", async () => {
     const store = make("s3");
     const keys = Array.from({ length: 1005 }, (_, i) => `many/${i}`);

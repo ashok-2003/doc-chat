@@ -1,0 +1,18 @@
+# Keeps secrets and bulk out of every build context and out of the images.
+.git
+.github
+.superpowers
+.env
+.env.*
+!.env.example
+**/node_modules
+**/.next
+**/.turbo
+**/dist
+**/coverage
+**/test-results
+**/playwright-report
+docs
+evals/corpus
+e2e
+*.log
