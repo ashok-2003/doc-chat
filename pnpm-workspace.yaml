@@ -15,4 +15,12 @@ catalog:
 
 # pnpm 12 refuses to run install scripts unless approved here.
 # Add a package here (name: true) only when it needs its install script; none do yet.
-allowBuilds: {}
+# `false` records a reviewed refusal: the package works without its script.
+allowBuilds:
+  # Optional native speed-ups for ssh2 (testcontainers' Docker client); it falls back to plain JavaScript.
+  cpu-features: false
+  ssh2: false
+  # The script only checks the platform binary, which comes from esbuild's optional @esbuild/* package.
+  esbuild: false
+  # The script only prints a version notice.
+  protobufjs: false
