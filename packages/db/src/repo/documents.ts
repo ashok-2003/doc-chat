@@ -157,20 +157,34 @@ export async function getVersion(
 
 /**
  * Moves a version along: sets the status if given, merges `stats` into the stored stats (top-level keys replaced), and
- * sets or clears (null) the error if given. Returns false when the version is gone (its document was deleted).
+ * sets or clears (null) the error if given. Returns false, changing nothing, when the version is gone (its document was
+ * deleted) or, with `from`, when its status is not one of those: a guard so a stale job cannot move a finished, failed
+ * or replaced version back to a processing status.
  */
 export async function setVersionState(
   tx: UserTx,
   versionId: string,
-  s: { status?: VersionStatus; stats?: Partial<VersionStats>; error?: string | null },
+  s: {
+    status?: VersionStatus;
+    stats?: Partial<VersionStats>;
+    error?: string | null;
+    from?: readonly VersionStatus[];
+  },
 ): Promise<boolean> {
   const { rowCount } = await tx.client.query(
     `UPDATE document_versions
      SET status = coalesce($2::text, status),
          stats = stats || $3::jsonb,
          error = CASE WHEN $4::boolean THEN $5::text ELSE error END
-     WHERE id = $1`,
-    [versionId, s.status ?? null, JSON.stringify(s.stats ?? {}), s.error !== undefined, s.error ?? null],
+     WHERE id = $1 AND ($6::text[] IS NULL OR status = ANY($6::text[]))`,
+    [
+      versionId,
+      s.status ?? null,
+      JSON.stringify(s.stats ?? {}),
+      s.error !== undefined,
+      s.error ?? null,
+      s.from ? [...s.from] : null,
+    ],
   );
   return (rowCount ?? 0) > 0;
 }

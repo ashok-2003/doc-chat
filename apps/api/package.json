@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./ask": "./src/chat/ask.ts"
+    "./ask": "./src/chat/ask.ts",
+    "./object-store": "./src/object-store.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json --noEmit",

@@ -1,0 +1,77 @@
+// The worker's queue wiring. The worker's pg-boss connects as the migrator role, which owns the pgboss schema, so the
+// supervision and maintenance pg-boss runs (expiring and retrying jobs, deleting old ones) can run its DDL. All user data
+// goes through the runtime pool with withUser.
+import { createEnqueue, type Enqueue } from "@doc-chat/db";
+import { PgBoss } from "pg-boss";
+import { z } from "zod";
+import { GENERIC_FAILURE, pgCode } from "./errors.js";
+import { failVersion, ingestVersion, type IngestDeps } from "./ingest.js";
+import { purgeFiles } from "./purge.js";
+
+const IngestData = z.object({ userId: z.uuid(), versionId: z.uuid() });
+const PurgeData = z.object({ userId: z.string(), keys: z.array(z.string()) });
+
+export type WorkerLog = (event: string, fields: Record<string, string | number | undefined>) => void;
+export type WorkerDeps = Omit<IngestDeps, "enqueue"> & {
+  store: IngestDeps["store"] & { delete(keys: string[]): Promise<void> };
+};
+
+/** Error identity for logs: name and code only, never the message (database errors carry SQL parameters). */
+const errorFields = (error: unknown): Record<string, string | undefined> => ({
+  errName: error instanceof Error ? error.name : "unknown",
+  errCode: pgCode(error),
+});
+
+export async function startWorker(opts: {
+  migratorUrl: string;
+  deps: WorkerDeps;
+  log: WorkerLog;
+}): Promise<{ boss: PgBoss; enqueue: Enqueue; stop(): Promise<void> }> {
+  const { log } = opts;
+  const boss = new PgBoss({ connectionString: opts.migratorUrl, migrate: false, schedule: false });
+  boss.on("error", (error) => log("queue_error", errorFields(error)));
+  await boss.start();
+  const enqueue = createEnqueue(boss);
+  const deps: IngestDeps = { ...opts.deps, enqueue, log };
+
+  // Queue-level settings: jobs are sent by the API without options, so these are what they run with.
+  await boss.updateQueue("ingest", { expireInSeconds: 1800, retryLimit: 3, retryDelay: 30, retryBackoff: true });
+  await boss.updateQueue("purge-files", { retryLimit: 5, retryDelay: 30, retryBackoff: true });
+
+  await boss.work("ingest", { batchSize: 1, localConcurrency: 2, includeMetadata: true }, async ([job]) => {
+    if (!job) return;
+    const parsed = IngestData.safeParse(job.data);
+    if (!parsed.success) {
+      log("ingest_bad_job", { jobId: job.id }); // retrying a job that has no usable ids would not help
+      return;
+    }
+    const data = parsed.data;
+    const started = Date.now();
+    try {
+      const outcome = await ingestVersion(deps, data);
+      log("ingest_finished", { jobId: job.id, versionId: data.versionId, outcome, ms: Date.now() - started });
+    } catch (error) {
+      if (job.retryCount < job.retryLimit) {
+        log("ingest_retry", {
+          jobId: job.id,
+          versionId: data.versionId,
+          attempt: job.retryCount + 1,
+          ...errorFields(error),
+        });
+        throw error;
+      }
+      const outcome = await failVersion(deps, data, GENERIC_FAILURE);
+      log("ingest_gave_up", { jobId: job.id, versionId: data.versionId, outcome, ...errorFields(error) });
+    }
+  });
+
+  await boss.work("purge-files", { batchSize: 1 }, async ([job]) => {
+    if (!job) return;
+    const parsed = PurgeData.safeParse(job.data);
+    if (!parsed.success) return;
+    await purgeFiles(opts.deps.store, parsed.data);
+    log("purge_finished", { jobId: job.id, files: parsed.data.keys.length });
+  });
+
+  return { boss, enqueue, stop: () => boss.stop({ graceful: true, timeout: 25_000 }) };
+}
