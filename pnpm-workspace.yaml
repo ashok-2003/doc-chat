@@ -12,7 +12,13 @@ catalog:
   zod: 4.6.7
   react: 19.3.1
   react-dom: 19.3.1
+  "@types/react": 19.3.3
+  "@types/react-dom": 19.3.0
 
 # pnpm 12 refuses to run install scripts unless approved here.
 # Add a package here (name: true) only when it needs its install script; none do yet.
 allowBuilds: {}
+
+minimumReleaseAgeExclude:
+  - jsdom@31.2.0
+  - lucide-react@1.90.0
