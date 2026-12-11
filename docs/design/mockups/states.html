@@ -1,0 +1,65 @@
+<h2>Layout A: what each state looks like</h2>
+<p class="subtitle">Not a choice this time: a check. Tell me what's wrong or missing.</p>
+
+<div class="split">
+
+  <div class="mockup">
+    <div class="mockup-header">Left pane: document card states</div>
+    <div class="mockup-body" style="font-size:12px;line-height:1.5">
+      <div style="border:1px solid #ddd;border-radius:6px;padding:6px;margin-bottom:6px">📄 <b>Handbook_2026.pdf</b><br>
+        <small>Reading pages… 45 / 142 · 12 sent to AI reader</small>
+        <div style="height:5px;background:#eee;border-radius:3px"><div style="width:32%;height:5px;background:#06c;border-radius:3px"></div></div>
+        <small style="color:#666">uploaded → <b>reading</b> → indexing → ready</small></div>
+
+      <div style="border:1px solid #ddd;border-radius:6px;padding:6px;margin-bottom:6px">📄 <b>Acme_MSA.pdf</b> <small style="float:right">⋯</small><br>
+        <small>v2 · 142 pp · Ready · updated 2 min ago</small><br>
+        <small style="color:#666">v2 reused 141 of 142 pages from v1 · 10 new pieces indexed</small></div>
+
+      <div style="border:1px solid #e0a000;background:#fffbe8;border-radius:6px;padding:6px;margin-bottom:6px">📄 <b>Acme_MSA_final.pdf</b> (just uploaded)<br>
+        <small>Looks like a new version of <b>Acme_MSA.pdf</b> (98% of pages match).</small><br>
+        <span class="mock-button" style="font-size:11px;padding:2px 6px">Replace as v3</span>
+        <span class="mock-button" style="font-size:11px;padding:2px 6px">Keep as separate document</span></div>
+
+      <div style="border:1px solid #c00;background:#fff3f3;border-radius:6px;padding:6px;margin-bottom:6px">📄 <b>scan_lease.pdf</b><br>
+        <small style="color:#b00">Failed: this PDF is password protected. Remove the password and upload again.</small></div>
+
+      <div style="border:1px solid #ddd;border-radius:6px;padding:6px;margin-bottom:6px;color:#777">⋯ menu: Upload new version · Version history · Delete<br>
+        <small>Delete confirm: "Deletes the file, its index, and answers that used it. This can't be undone."</small></div>
+
+      <div style="color:#666"><small>Limits shown under the list: 7 / 10 documents · 64 / 100 MB · 38 / 150 AI-read pages today</small></div>
+    </div>
+  </div>
+
+  <div class="mockup">
+    <div class="mockup-header">Middle pane: answer states</div>
+    <div class="mockup-body" style="font-size:12px;line-height:1.5">
+      <div style="color:#666;margin-bottom:6px">Ask about: <span style="border:1px solid #bbb;border-radius:10px;padding:1px 8px">All documents ▾</span> · <span style="border:1px solid #bbb;border-radius:10px;padding:1px 8px">+ New chat</span></div>
+
+      <div style="background:#f6f6f6;border-radius:6px;padding:6px;margin-bottom:6px"><small style="color:#666">While answering:</small><br>
+        Searching 7 documents · Checking sources…<br>
+        The termination fee is $25,000, payable within 30 days of notice. <sup style="color:#06c">[1]</sup><br>
+        <span style="color:#999">▍ checking next claim…</span></div>
+
+      <div style="background:#f6f6f6;border-radius:6px;padding:6px;margin-bottom:6px"><small style="color:#666">Partial:</small><br>
+        Q3 revenue was ₹4.2 Cr. <sup style="color:#06c">[1]</sup><br>
+        <i>Your documents don't state the Q3 profit margin.</i></div>
+
+      <div style="background:#f6f6f6;border-radius:6px;padding:6px;margin-bottom:6px"><small style="color:#666">Insufficient:</small><br>
+        <b>Not in your documents.</b> I couldn't find anything about the parking policy in your 7 documents.</div>
+
+      <div style="background:#f6f6f6;border-radius:6px;padding:6px;margin-bottom:6px"><small style="color:#666">Source replaced:</small><br>
+        <span style="background:#fff3cd;padding:0 4px;border-radius:3px">Based on v1 of Acme_MSA.pdf, since replaced</span> <span class="mock-button" style="font-size:11px;padding:1px 6px">Ask again</span><br>
+        The notice period is 30 days. <sup style="color:#999">[1]</sup></div>
+
+      <div style="background:#f6f6f6;border-radius:6px;padding:6px;margin-bottom:6px;color:#777"><small>Source deleted:</small><br>
+        <i>This answer used a document you deleted.</i></div>
+
+      <div style="border:1px solid #e0a000;background:#fffbe8;border-radius:6px;padding:6px"><small style="color:#666">Right pane, flagged source:</small><br>
+        <b>[2] vendor_terms.docx · Section 9 › Notes</b><br>
+        ⚠ This passage contains text that looks like instructions to an AI. It was treated as document content and not followed.</div>
+    </div>
+  </div>
+
+</div>
+
+<p class="subtitle" style="margin-top:16px">Two things I added that we haven't discussed: an <b>"Ask about: All documents ▾"</b> filter to scope a question to one or a few documents, and <b>multiple chats</b> ("+ New chat") so a tester can start fresh without old context steering follow-up questions.</p>

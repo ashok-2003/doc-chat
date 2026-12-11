@@ -1,0 +1,87 @@
+<h2>Main screen: which layout?</h2>
+<p class="subtitle">One screen does three jobs: manage documents, ask questions, check sources. The difference is where the source (the cited PDF page) shows up when you click a [1] marker.</p>
+
+<div class="options">
+
+  <div class="option" data-choice="a" onclick="toggleSelect(this)">
+    <div class="letter">A</div>
+    <div class="content">
+      <h3>Three panes: documents | chat | source</h3>
+      <p>Source panel slides in on the right when a citation is clicked; closes back to two panes. Like NotebookLM.</p>
+      <div class="mockup">
+        <div class="mockup-header">Preview: three panes (source open)</div>
+        <div class="mockup-body" style="display:flex;gap:8px;font-size:12px;min-height:260px">
+          <div style="width:22%;border:1px solid #ccc;border-radius:6px;padding:8px">
+            <b>Your documents</b> <span style="float:right">7 / 10</span>
+            <div style="margin:8px 0;border:1px dashed #999;border-radius:4px;padding:6px;text-align:center">+ Upload PDF, DOCX, TXT</div>
+            <div style="padding:4px 0">📄 Acme_MSA.pdf<br><small>v2 · 142 pp · Ready</small></div>
+            <div style="padding:4px 0">📄 Handbook_2026.pdf<br><small>Indexing… 63%</small></div>
+            <div style="padding:4px 0">📄 Q3_Report.pdf<br><small>v1 · 88 pp · Ready</small></div>
+            <div style="padding:4px 0;color:#b00">📄 scan_lease.pdf<br><small>Failed: password protected</small></div>
+          </div>
+          <div style="flex:1;border:1px solid #ccc;border-radius:6px;padding:8px;display:flex;flex-direction:column">
+            <div style="align-self:flex-end;background:#eef;border-radius:6px;padding:6px;max-width:80%">What is the termination fee in the Acme contract?</div>
+            <div style="margin-top:8px;background:#f6f6f6;border-radius:6px;padding:6px;max-width:90%">
+              The termination fee is <b>$25,000</b>, payable within 30 days of notice. <sup style="color:#06c">[1]</sup><br>
+              Either party may terminate with 60 days' written notice. <sup style="color:#06c">[2]</sup><br>
+              <small style="color:#080">✓ 2 claims checked against sources</small>
+            </div>
+            <div style="margin-top:auto;border:1px solid #bbb;border-radius:4px;padding:6px;color:#888">Ask about your documents…  <span style="float:right">18 questions left today</span></div>
+          </div>
+          <div style="width:30%;border:1px solid #06c;border-radius:6px;padding:8px">
+            <b>[1] Acme_MSA.pdf · p. 41</b> <span style="float:right">✕</span>
+            <div style="margin-top:6px;color:#666">§14 Termination › 14.2 Fees</div>
+            <div style="margin-top:6px;background:#fafafa;border:1px solid #eee;padding:6px;line-height:1.5">… upon termination for convenience, Customer shall pay <mark>a termination fee of $25,000 within thirty (30) days</mark> of the notice date …</div>
+            <div style="margin-top:6px"><small>Open page in PDF ↗</small></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="option" data-choice="b" onclick="toggleSelect(this)">
+    <div class="letter">B</div>
+    <div class="content">
+      <h3>Chat first, documents in a drawer</h3>
+      <p>Full-width chat. Documents live in a slide-out drawer; the source opens as a pop-over card on top of the chat.</p>
+      <div class="mockup">
+        <div class="mockup-header">Preview: chat with source pop-over</div>
+        <div class="mockup-body" style="font-size:12px;min-height:240px;position:relative">
+          <div style="border-bottom:1px solid #ddd;padding-bottom:6px">☰ Documents (7)  <span style="float:right">+ Upload</span></div>
+          <div style="margin:10px auto;max-width:70%">
+            <div style="text-align:right"><span style="background:#eef;border-radius:6px;padding:6px;display:inline-block">What is the termination fee in the Acme contract?</span></div>
+            <div style="margin-top:8px;background:#f6f6f6;border-radius:6px;padding:6px">The termination fee is <b>$25,000</b>, payable within 30 days of notice. <sup style="color:#06c">[1]</sup> Either party may terminate with 60 days' notice. <sup style="color:#06c">[2]</sup></div>
+          </div>
+          <div style="position:absolute;right:40px;top:110px;width:45%;background:white;border:1px solid #06c;border-radius:6px;padding:8px;box-shadow:0 4px 12px rgba(0,0,0,.15)">
+            <b>[1] Acme_MSA.pdf · p. 41</b><br>… Customer shall pay <mark>a termination fee of $25,000 within thirty (30) days</mark> …<br><small>Open page ↗</small>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="option" data-choice="c" onclick="toggleSelect(this)">
+    <div class="letter">C</div>
+    <div class="content">
+      <h3>Document viewer first, chat on the side</h3>
+      <p>The PDF itself takes the main area; chat sits in a right column. Clicking [1] jumps the viewer to the highlighted page.</p>
+      <div class="mockup">
+        <div class="mockup-header">Preview: viewer + chat column</div>
+        <div class="mockup-body" style="display:flex;gap:8px;font-size:12px;min-height:240px">
+          <div style="width:16%;border:1px solid #ccc;border-radius:6px;padding:6px">📄 Acme_MSA<br>📄 Handbook<br>📄 Q3_Report<br><br>+ Upload</div>
+          <div style="flex:1;border:1px solid #ccc;border-radius:6px;padding:8px;background:#fcfcfc">
+            <b>Acme_MSA.pdf — page 41 / 142</b>
+            <div style="margin-top:8px;line-height:1.6;color:#555">14. TERMINATION<br>14.1 Either party may terminate this Agreement upon sixty (60) days' written notice…<br>14.2 Fees. Upon termination for convenience, Customer shall pay <mark>a termination fee of $25,000 within thirty (30) days</mark> of the notice date…</div>
+          </div>
+          <div style="width:30%;border:1px solid #ccc;border-radius:6px;padding:6px">
+            <div style="background:#eef;border-radius:6px;padding:4px">What is the termination fee?</div>
+            <div style="margin-top:6px;background:#f6f6f6;border-radius:6px;padding:4px">$25,000 within 30 days. <sup style="color:#06c">[1]</sup></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<p class="subtitle" style="margin-top:16px">My pick: <b>A</b>. The brief's first user complaint is "I need to see where each answer came from", so the source deserves a real panel, not a pop-over; and documents stay visible so upload progress and version status are always in view. C is great for one document but awkward when an answer cites three.</p>

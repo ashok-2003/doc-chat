@@ -6,7 +6,7 @@ Decisions are tagged **(Ashok)** when he made them in the design conversation an
 
 ## 1. Intent
 
-A web app where anyone can upload their own documents (contracts, policies, manuals, reports) and ask questions in plain language, getting answers they can trust and check. It starts from the "Chat With Your Documents" take-home brief, but it is Ashok's personal project **(Ashok)**: a production-grade RAG system he can demo, explain and defend in interviews. The goal is that every technique an interviewer asks about (hybrid retrieval, reranking, incremental re-indexing, caching, abstention, prompt-injection defence, tenant isolation) exists in the code **and is proven** with numbers from an evaluation set.
+A web app where anyone can upload their own documents (contracts, policies, manuals, reports), in English or Hindi, and ask questions in plain language, getting answers they can trust and check. It starts from the "Chat With Your Documents" take-home brief, but it is Ashok's personal project, **not a submission for that take-home and not bound to its deadline** **(Ashok)**: a production-grade RAG system he can demo, explain and defend in interviews. The goal is that every technique an interviewer asks about (hybrid retrieval, reranking, incremental re-indexing, caching, abstention, prompt-injection defence, tenant isolation) exists in the code **and is proven** with numbers from an evaluation set.
 
 The six user statements from the brief are the product requirements:
 
@@ -46,9 +46,11 @@ The six user statements from the brief are the product requirements:
 ## 3. Constraints
 
 - **Stack (from the brief):** TypeScript throughout; Next.js + Tailwind CSS frontend; Express backend.
-- **Budget:** global AI spend cap **$2/day** while it is a demo **(Ashok)**.
+- **Budget:** global AI spend cap **$5/day** **(Ashok: raise the original $2 so typical uploads always finish the same day; $5 was the figure offered)**, in two pools so uploads can never block questions **(call)**: **$4 for reading pages**, **$1 for chat**.
+- **Languages:** English, Hindi and mixed Hindi-English documents **(Ashok)**.
 - **Hosting:** a container host with no serverless body/time limits, not Vercel **(Ashok)**.
-- **Time:** about 48 hours of build, using parallel subagents **(Ashok)**.
+- **Time:** about 48 hours of build, a self-set target, using parallel subagents **(Ashok)**. **Build order (call):** one thin vertical slice working end to end first (text PDF/DOCX → chunks → hybrid search → verified, cited answer → isolation test → delete and version switch), then layer on scanned/table pages, incremental re-indexing, caches, streaming by claim, evals, deploy.
+- **Accounts:** Ashok has a paid-tier Gemini key, a Voyage key, a Langfuse project, Railway and Cloudflare R2 **(Ashok)**; he enters secrets himself.
 - **Secrets** never in the repo; `.env.example` only.
 - **Commits** authored with Ashok's personal git identity; nothing in the repo mentions his current employer.
 
@@ -102,7 +104,7 @@ evals/           golden set, runner, ablation report
 
 - **Queue: pg-boss** **(call)** so the job is enqueued **in the same transaction** that creates the version row: no lost or orphaned jobs. Redis holds only rate-limit counters and caches.
 - **ORM: Drizzle** **(call)**: native `halfvec`, RLS policy definitions in schema, and Ashok used it in Snip. Hybrid search is one hand-written SQL statement.
-- **Models (call, pinned in config):** Gemini Flash (paid tier, never free tier, which trains on content) for hard pages and answers; Gemini Flash-Lite for query rewrite and the sufficiency judge; `voyage-4-lite` (1024 dims) for embeddings; Voyage `rerank-3-lite` for reranking. Behind `packages/ai` ports so providers can be swapped.
+- **Models (call, pinned in config):** Gemini Flash (paid tier, never free tier, which trains on content) for hard pages and answers; Gemini Flash-Lite for query rewrite and the sufficiency judge; **Gemini Embedding 2 at 1536 dims** for embeddings, chosen because Hindi must work (best verified multilingual score, 8K input; it has no `task_type`, so query and document prefixes go in the text, and it silently truncates past 8,192 tokens, so chunks stay far below that); Voyage `rerank-3-lite` for reranking (multilingual; Hindi quality checked in the eval). Behind `packages/ai` ports so providers can be swapped.
 
 ## 6. Identity and privacy
 
@@ -129,18 +131,19 @@ Runs only in the worker; untrusted bytes never touch the API process beyond the 
 
 1. **Validate** again (type, encryption, page count).
 2. **Hash the file**; identical → stop.
-3. **Per page:** read the text layer with pdf.js (`unpdf`); compute the **page hash** from normalized text (NFKC, whitespace collapsed; numbers untouched) or, for image-only pages, from the page rendered at fixed DPI. Look up `page_parses` by (user, page hash, parser version): hit → reuse.
+3. **Per page:** read the text layer with pdf.js (`unpdf`); compute the **page hash** from normalized text (NFKC, whitespace collapsed, Devanagari digits ०-९ mapped to 0-9 for hashing and number checks only; stored text untouched) or, for image-only pages, from the page rendered at fixed DPI. Look up `page_parses` by (user, page hash, parser version): hit → reuse.
 4. **Route misses** with LiteParse `isComplex()`: plain pages use the text layer; **hard pages** (scanned, no text, garbled, table-likely, multi-column) go to Gemini Flash with the page image **and** its text layer, temperature 0, tables as HTML, `[illegible]` instead of guessing, never normalize numbers.
 5. **Number cross-check** on AI-read pages that have a text layer: every number in the output must appear in the page's text-layer numbers; mismatches mark the page `low_confidence` and fall back to text-layer rows for that table. Scanned pages: row/column consistency check; the page image is kept for the source panel.
 6. **Clean:** drop hidden text (zero-size, off-page, invisible); remove headers/footers repeated across pages; merge tables continuing across pages (cited "pp. X–Y").
 7. **DOCX:** mammoth → HTML → sanitize → Markdown; TXT/MD as-is. No pages, so citations use the heading path.
 8. **Chunk** (own chunker, ~100 lines, unit-tested): split by heading hierarchy recording `heading_path`; prose 300–500 tokens, no overlap; each table is its own chunk; tables over ~900 tokens split by rows with the header row and caption repeated; each chunk carries `kind` (text/table), page range, heading path, confidence.
 9. **Prefix** each chunk deterministically: document title › heading path › table caption. Free, cannot hallucinate, cannot be steered by injected text. Used for embedding and the keyword index.
-10. **Instruction-like text** ("ignore previous instructions", "you are an AI", "system prompt" and similar patterns) marks the chunk `flagged`; it is kept (a security policy can legitimately contain these words) and the source panel warns.
-11. **Chunk hash** = hash(prefix + content); look up `chunk_contents` by (user, hash, embed model): hit → reuse the embedding; misses embedded in batches of ~100. Repeated boilerplate is de-duplicated before embedding.
-12. **Write and switch** (see §9). Jobs are idempotent: a retry skips everything already cached, so a failure halfway resumes cheaply while the old version keeps answering.
+10. **Language** per chunk (`en`, `hi`, `mixed`) by script detection (share of Devanagari characters), stored as `lang`; it picks the keyword-search configuration (§10).
+11. **Instruction-like text** ("ignore previous instructions", "you are an AI", "system prompt" and similar patterns, in English, Hindi and romanized Hindi) marks the chunk `flagged`; it is kept (a security policy can legitimately contain these words) and the source panel warns.
+12. **Chunk hash** = hash(prefix + content); look up `chunk_contents` by (user, hash, embed model): hit → reuse the embedding; misses embedded in batches of ~100. Repeated boilerplate is de-duplicated before embedding.
+13. **Write and switch** (see §9). Jobs are idempotent: a retry skips everything already cached, so a failure halfway resumes cheaply while the old version keeps answering.
 
-**Per-user AI page budget** **(call, from research)**: 150 Gemini-read pages per user per day; pages over the budget fall back to text layer only and the card says so.
+**AI page budget (Ashok: raise the budget so typical uploads finish the same day):** **300 Gemini-read pages per user per day** (call: equal to the largest allowed file, so any single upload completes), drawn from the global $4/day reading pool. A 300-page fully scanned PDF costs about $0.65, so the pool covers about six full scans a day plus normal mixed PDFs. **Edge (call):** if the global reading pool runs out mid-document, the job pauses and resumes when the pool resets; the card says "Waiting for tomorrow's reading budget: 180 of 300 pages searchable", and an answer that says "Not in your documents" adds which documents are only partly searchable, so it is never falsely confident. Embedding and reranking are not paused by the reading pool (fractions of a cent).
 
 **Example (for the README):** v2 of a 300-page contract inserts one page and edits clause 14.2 → 299 page parses reused, 1 page read; ~1,190 of ~1,200 chunk embeddings reused, ~10 embedded; page numbers after p.40 updated without re-embedding.
 
@@ -152,8 +155,9 @@ documents         id, user_id, title, active_version_id, corpus_rev, created_at
 document_versions id, document_id, user_id, version_no, file_key, sha256, mime,
                   pages, status, error, stats(json), created_at, superseded_at
 page_parses       user_id, page_hash, parser_version, markdown, confidence, created_at
-chunk_contents    user_id, hash, embed_model, kind, content, prefix, flagged,
-                  tsv (generated), embedding halfvec(1024)
+chunk_contents    user_id, hash, embed_model, kind, lang, content, prefix, flagged,
+                  tsv (generated: 'english' config for en, 'simple' for hi/mixed),
+                  embedding halfvec(1536)
 version_chunks    version_id, user_id, content_hash, ordinal, page_start, page_end,
                   heading_path, confidence
 conversations     id, user_id, title, created_at
@@ -172,8 +176,8 @@ users_corpus      user_id, rev        (bumped on any upload/switch/delete; part 
 ## 10. Retrieval and caching
 
 1. **Rewrite** follow-ups into a standalone question (Flash-Lite), keeping clause numbers and IDs verbatim; skipped on a conversation's first turn.
-2. **Exact IDs** pulled from the question with patterns (clause numbers, invoice IDs, amounts, dates).
-3. **One SQL statement, one snapshot, RLS applied:** vector top 50 (cosine on `halfvec`) + keyword top 50 (`tsvector` with an OR query built from the terms, `ts_rank_cd`) + exact-ID matches, fused with **RRF (k = 60)**, top ~40. Optional filter: the "Ask about" document selection. Built-in `tsvector` first; move to a BM25 extension only if the eval shows keyword misses (a shared BM25 index would also let other users' documents shift scores through corpus statistics).
+2. **Exact IDs** pulled from the question with patterns (clause numbers, invoice IDs, amounts including ₹, lakh/crore and 1,00,000 grouping, dates; Devanagari digits normalized).
+3. **One SQL statement, one snapshot, RLS applied:** vector top 50 (cosine on `halfvec`) + keyword top 50 (`tsvector`: the question is turned into both an `english` and a `simple` OR-query, so English, Hindi and romanized Hindi terms all match their chunks' configuration; `ts_rank_cd`) + exact-ID matches, fused with **RRF (k = 60)**, top ~40. Optional filter: the "Ask about" document selection. Built-in `tsvector` first; move to a BM25 extension only if the eval shows keyword misses (a shared BM25 index would also let other users' documents shift scores through corpus statistics).
 4. **Rerank** top 40 with Voyage `rerank-3-lite` → top 8; on timeout or error fall back to RRF order (ProdClaw pattern).
 5. **MMR de-duplication** of near-identical chunks (ported from ProdClaw).
 6. **Small-to-big:** the generator receives the whole parent section or whole table around each hit, within a token cap.
@@ -209,7 +213,7 @@ Any upload, switch or delete bumps `corpus_rev`, so stale entries become unreach
 | Edge | ~300 req/min per IP | Host / Cloudflare rule |
 | Express middleware | new demo users 20/h per IP; 120 API calls/min per user; uploads 20/h per user; chat token bucket (burst 5, +1 every 15 s); 1 streaming answer and 2 processing files at a time per user | Redis counters (sliding window, token bucket) |
 | Business rules | 10 docs, 100 MB, 25 MB / 300 pages per file | Checked in Postgres inside the insert's transaction |
-| AI spend | 150 AI-read pages per user per day; per-user daily token budget; **global $2/day** | `ai_usage` ledger + Redis running totals; at the cap chat says "Today's demo budget is used up" |
+| AI spend | 300 AI-read pages per user per day; per-user daily chat token budget; **global $5/day: $4 reading pool, $1 chat pool** | `ai_usage` ledger + Redis running totals per pool; reading pool empty → jobs pause until reset (§8); chat pool empty → chat says "Today's demo budget is used up" |
 
 Every limit answers HTTP 429 with `Retry-After` and a clear message; the UI shows "try again in 40 s" and remaining quota.
 
@@ -222,7 +226,7 @@ Layout A **(Ashok)**: left documents pane, middle chat, right source panel that 
 ## 14. Observability and evaluation
 
 - **Langfuse** trace per upload (pages read, routed, cached, cost) and per question (rewrite, each retriever's hits, fused list, rerank scores, gate results, verification drops, latency and cost per stage).
-- **Golden set** **(call)**: ~100 questions over public documents we can commit (a public annual report with tables, a public sample contract, a scanned public-domain document, a DOCX policy): ~25% exact-term lookups, 20% table and number questions, 20% paraphrases, 10% multi-document, **25% unanswerable**, plus **injection cases** (documents with planted instructions; the test fails if an answer follows them).
+- **Golden set** **(call)**: ~100 questions over public documents we can commit (a public annual report with tables, a public sample contract, a scanned public-domain document, a DOCX policy, and a public Hindi document such as a government notice): ~20% exact-term lookups, 20% table and number questions, 15% paraphrases, 10% Hindi and mixed Hindi-English questions, 10% multi-document, **25% unanswerable**, plus **injection cases** in English and Hindi (documents with planted instructions; the test fails if an answer follows them).
 - **Metrics:** recall@5/10/20 and MRR (before and after rerank); answer correctness, faithfulness, citation validity; selective accuracy, coverage and **false-answer rate on unanswerable questions**.
 - **Ablation table in the README:** vector only → hybrid → hybrid + rerank → + gates, from the same golden set.
 - **Tests:** unit (chunker, hashing, normalization, quote verification, RRF), integration against real Postgres (RLS isolation for every table, version switch atomicity, delete leaves zero rows, cache invalidation), e2e Playwright happy path (upload → ask → cited answer → delete).
@@ -232,14 +236,16 @@ Layout A **(Ashok)**: left documents pane, middle chat, right source panel that 
 - **Local, one command** **(call)**: `docker compose up` brings up Postgres (pgvector), Redis, MinIO, api, worker, web; migrations run on start; keys from `.env`.
 - **Hosted** **(call)**: Railway (web, api, worker, Postgres with pgvector, Redis) + Cloudflare R2. Ashok creates the accounts and enters secrets himself.
 - **README:** how to run; how it works (diagram); decisions and trade-offs (the table in §4); what we chose not to build and why (§2); biggest risks (§16); the ablation table; the AI setup (CLAUDE.md, main prompts, subagent workflow) and one place the AI was wrong and how it was caught (recorded during the build).
-- The research report moves to `docs/research/`.
+- A section "The decision I'd defend hardest" (from the brief's video ask) and a short demo video Ashok records himself.
+- Research: `docs/research/`. Approved mockups: `docs/design/mockups/` (layout A and the states screen).
 
 ## 16. Risks (README material)
 
 - Parsing is the biggest source of wrong answers: even the best parsers drop or invent content on ~1 page in 10; mitigated by routing, the number cross-check and verbatim quotes, not eliminated.
 - LiteParse routing accuracy is unpublished; a missed table is read as flat text.
 - Gemini Flash (newest) may be a preview model; pinned versions can be retired.
-- Voyage data-retention terms and Hindi quality not yet verified (check before launch).
+- Voyage data-retention terms not yet verified (check before launch); reranker and embedding quality on Hindi measured only by our own small eval.
+- Postgres has no Hindi stemmer: Hindi keyword search uses the `simple` configuration (exact word forms), so it leans more on vector search than English does.
 - Cookie-based demo identity: lose the cookie, lose access to the data.
 - Reranker thresholds don't transfer across models; re-calibrate when a model changes.
 - A document that states something false is cited faithfully; the app shows its source but can't judge truth.
