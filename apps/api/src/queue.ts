@@ -8,6 +8,7 @@ import { PgBoss } from "pg-boss";
  */
 export async function startQueue(
   runtimeUrl: string,
+  onError: (error: unknown) => void = () => {},
 ): Promise<{ boss: PgBoss; enqueue: Enqueue; stop(): Promise<void> }> {
   const boss = new PgBoss({
     connectionString: runtimeUrl,
@@ -18,9 +19,8 @@ export async function startQueue(
     persistWarnings: false,
     registerInstance: false,
   });
-  boss.on("error", () => {
-    // Connection errors surface on the next send; a message here could carry SQL text.
-  });
+  // The caller logs name and code only: a message could carry SQL text.
+  boss.on("error", onError);
   await boss.start();
   return {
     boss,

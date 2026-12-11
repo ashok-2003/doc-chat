@@ -4,7 +4,7 @@ import express from "express";
 import { pino } from "pino";
 import type { AppDeps } from "./deps.js";
 import { errorHandler } from "./errors.js";
-import { identity } from "./identity.js";
+import { requireUser as createRequireUser } from "./identity.js";
 import { originCheck } from "./origin-check.js";
 import { healthRouter } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
@@ -18,9 +18,11 @@ export function createApp(deps: AppDeps, log = pino({ level: process.env.LOG_LEV
   app.use(originCheck(config.APP_ORIGIN));
   app.use(express.json({ limit: "64kb" }));
   app.use(cookieParser(config.COOKIE_SECRET));
-  app.use("/api", healthRouter);
-  app.use(identity(deps.pool, { secure: config.NODE_ENV === "production" }));
-  app.use("/api", meRouter);
+  app.use("/api/health", healthRouter);
+  // Identity is per route group, never global: a request that reaches no route (bots, typos) must not mint a user.
+  // Later tasks mount their routers the same way: app.use("/api/documents", requireUser, documentsRouter).
+  const requireUser = createRequireUser(deps.pool, { secure: config.NODE_ENV === "production" });
+  app.use("/api/me", requireUser, meRouter);
 
   app.use((_req, res) => {
     res.status(404).json({ code: "not_found", message: ERROR_MESSAGES.not_found });

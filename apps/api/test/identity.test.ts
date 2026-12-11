@@ -1,6 +1,6 @@
 import { withUser } from "@doc-chat/db";
 import request from "supertest";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { buildTestApp } from "./helpers.js";
 
 const { app, pool, close } = buildTestApp();
@@ -58,6 +58,19 @@ describe("identity", () => {
       expect(r.headers["set-cookie"]?.[0]).toMatch(/Secure/);
     } finally {
       await prod.close();
+    }
+  });
+
+  it("an unknown path gets 404 with no cookie and mints no user", async () => {
+    // RLS hides every users row from app_runtime, so prove "no user minted" by there being no database use at all.
+    const connect = vi.spyOn(pool, "connect");
+    try {
+      const r = await request(app).get("/api/nope");
+      expect(r.status).toBe(404);
+      expect(r.headers["set-cookie"]).toBeUndefined();
+      expect(connect).not.toHaveBeenCalled();
+    } finally {
+      connect.mockRestore();
     }
   });
 

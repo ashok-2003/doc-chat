@@ -14,7 +14,17 @@ if (config.DATABASE_URL_MIGRATOR) await migrate(config.DATABASE_URL_MIGRATOR);
 
 const pool = createPool(config.DATABASE_URL_RUNTIME);
 const redis = new Redis(config.REDIS_URL);
-const queue = await startQueue(config.DATABASE_URL_RUNTIME);
+// An idle client dying (database restart, failover) emits "error" on the pool; unhandled, it would crash the process.
+// Log the error's name and code only: messages can carry SQL text.
+const errorFields = (error: unknown) => {
+  const e = error as { name?: unknown; code?: unknown } | null;
+  return {
+    errName: typeof e?.name === "string" ? e.name : "unknown",
+    errCode: typeof e?.code === "string" ? e.code : undefined,
+  };
+};
+pool.on("error", (error) => log.error(errorFields(error), "database pool error"));
+const queue = await startQueue(config.DATABASE_URL_RUNTIME, (error) => log.error(errorFields(error), "queue error"));
 
 const app = createApp(
   {

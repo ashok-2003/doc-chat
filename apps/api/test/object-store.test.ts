@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { GenericContainer, Wait, type StartedTestContainer } from "testcontainers";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createMemoryStore, createS3Store, type ObjectStore } from "../src/object-store.js";
+import { ObjectNotFoundError, createMemoryStore, createS3Store, type ObjectStore } from "../src/object-store.js";
 
 const text = (s: string) => new TextEncoder().encode(s);
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -70,8 +70,8 @@ describe("memory and S3 stores agree", () => {
       expect(decode(await store.get("a/stream.bin"))).toBe("small");
     });
 
-    it(`${name}: get of a missing key throws`, async () => {
-      await expect(make().get("a/missing")).rejects.toThrow();
+    it(`${name}: get of a missing key throws ObjectNotFoundError`, async () => {
+      await expect(make().get("a/missing")).rejects.toBeInstanceOf(ObjectNotFoundError);
     });
 
     it(`${name}: delete removes keys and ignores missing ones`, async () => {
@@ -79,7 +79,7 @@ describe("memory and S3 stores agree", () => {
       await store.put("d/one", text("1"), "text/plain");
       await store.put("d/two", text("2"), "text/plain");
       await store.delete(["d/one", "d/never-existed"]);
-      await expect(store.get("d/one")).rejects.toThrow();
+      await expect(store.get("d/one")).rejects.toBeInstanceOf(ObjectNotFoundError);
       expect(decode(await store.get("d/two"))).toBe("2");
       await store.delete([]);
     });
@@ -96,6 +96,28 @@ describe("memory and S3 stores agree", () => {
       }
     });
   }
+
+  it("s3: other failures are not reported as not-found", async () => {
+    const broken = createS3Store({
+      S3_ENDPOINT: "http://127.0.0.1:1",
+      S3_REGION: "us-east-1",
+      S3_BUCKET: "test",
+      S3_ACCESS_KEY_ID: "x",
+      S3_SECRET_ACCESS_KEY: "y",
+    });
+    const error = await broken.get("a/bytes.txt").catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(ObjectNotFoundError);
+    const wrongBucket = createS3Store({
+      S3_ENDPOINT: `http://${minio!.getHost()}:${minio!.getMappedPort(9000)}`,
+      S3_REGION: "us-east-1",
+      S3_BUCKET: "no-such-bucket",
+      S3_ACCESS_KEY_ID: "test-user",
+      S3_SECRET_ACCESS_KEY: "test-secret-1234",
+    });
+    const e2 = await wrongBucket.get("k").catch((e: unknown) => e);
+    expect(e2).not.toBeInstanceOf(ObjectNotFoundError);
+  });
 
   it("s3: deletes more than 1000 keys in batches", async () => {
     const store = make("s3");

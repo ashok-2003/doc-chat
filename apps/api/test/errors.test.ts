@@ -80,6 +80,12 @@ describe("app", () => {
     expect(r.body).toEqual({ code: "forbidden_origin", message: ERROR_MESSAGES.forbidden_origin });
   });
 
+  it("rejects Origin: null on writes", async () => {
+    const r = await request(app).post("/api/conversations").set("Origin", "null");
+    expect(r.status).toBe(403);
+    expect(r.body.code).toBe("forbidden_origin");
+  });
+
   it("lets writes through with the right Origin or none; reads ignore Origin", async () => {
     const own = await request(app).post("/api/conversations").set("Origin", APP_ORIGIN);
     expect(own.status).toBe(404);

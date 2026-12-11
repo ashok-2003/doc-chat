@@ -3,9 +3,17 @@ import { DeleteObjectsCommand, GetObjectCommand, PutObjectCommand, S3Client } fr
 import { Upload } from "@aws-sdk/lib-storage";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 
+/** The key does not exist in the store. Any other failure is a plain Error (outage, bad credentials, bad bucket). */
+export class ObjectNotFoundError extends Error {
+  constructor() {
+    super("No such object.");
+    this.name = "ObjectNotFoundError";
+  }
+}
+
 export interface ObjectStore {
   put(key: string, body: Readable | Uint8Array, mime: string): Promise<void>;
-  /** The whole object. Throws if the key does not exist. */
+  /** The whole object. Throws ObjectNotFoundError if the key does not exist. */
   get(key: string): Promise<Uint8Array>;
   /** Deletes the keys; keys that do not exist are ignored. */
   delete(keys: string[]): Promise<void>;
@@ -40,9 +48,16 @@ export function createS3Store(env: S3Env): ObjectStore {
       }
     },
     async get(key) {
-      const out = await client.send(new GetObjectCommand({ Bucket, Key: key }));
-      if (!out.Body) throw new Error("The object has no body.");
-      return out.Body.transformToByteArray();
+      try {
+        const out = await client.send(new GetObjectCommand({ Bucket, Key: key }));
+        if (!out.Body) throw new ObjectNotFoundError();
+        return await out.Body.transformToByteArray();
+      } catch (error) {
+        const e = error as { name?: string; $metadata?: { httpStatusCode?: number } };
+        if (e.name === "NoSuchKey" || (e.$metadata?.httpStatusCode === 404 && e.name !== "NoSuchBucket"))
+          throw new ObjectNotFoundError();
+        throw error;
+      }
     },
     async delete(keys) {
       for (let i = 0; i < keys.length; i += DELETE_BATCH) {
@@ -76,7 +91,7 @@ export function createMemoryStore(): ObjectStore {
     },
     async get(key) {
       const body = objects.get(key);
-      if (!body) throw new Error("No such key.");
+      if (!body) throw new ObjectNotFoundError();
       return new Uint8Array(body);
     },
     async delete(keys) {

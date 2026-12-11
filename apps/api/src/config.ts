@@ -13,7 +13,15 @@ const Base = z.object({
   S3_ACCESS_KEY_ID: z.string().min(1),
   S3_SECRET_ACCESS_KEY: z.string().min(1),
   COOKIE_SECRET: z.string().min(32),
-  APP_ORIGIN: z.string().min(1),
+  /** Normalised to a bare origin ("https://x.example/" becomes "https://x.example"), as browsers send in Origin. */
+  APP_ORIGIN: z.string().transform((value, ctx) => {
+    try {
+      return new URL(value).origin;
+    } catch {
+      ctx.addIssue({ code: "custom", message: "must be a URL" });
+      return z.NEVER;
+    }
+  }),
   AI_PROVIDER: z.enum(["gemini", "fake"]),
   GEMINI_API_KEY: z.string().min(1).optional(),
   VOYAGE_API_KEY: z.string().min(1).optional(),

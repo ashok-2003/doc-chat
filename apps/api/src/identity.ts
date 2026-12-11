@@ -21,7 +21,7 @@ const Uuid = z.uuid();
  * Every visitor is a demo user named by a signed cookie. Only a validly signed uuid is accepted; anything else
  * (missing, unsigned, tampered) gets a fresh user. Needs cookie-parser with the signing secret mounted before it.
  */
-export function identity(pool: Pool, opts: { secure: boolean }): RequestHandler {
+export function requireUser(pool: Pool, opts: { secure: boolean }): RequestHandler {
   return async (req, res, next) => {
     try {
       const signed: unknown = req.signedCookies?.[COOKIE_NAME];
