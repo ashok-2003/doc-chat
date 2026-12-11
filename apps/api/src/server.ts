@@ -40,6 +40,10 @@ const app = createApp(
 );
 
 const server = app.listen(config.PORT, () => log.info({ port: config.PORT }, "api listening"));
+// Explicit rather than Node's defaults: a whole request (a 25 MB upload included) must finish within 120 s, and the
+// headers within 30 s, so a slow client cannot hold a connection open. The upload route has its own 60 s body deadline.
+server.requestTimeout = 120_000;
+server.headersTimeout = 30_000;
 
 let closing = false;
 async function shutdown(): Promise<void> {

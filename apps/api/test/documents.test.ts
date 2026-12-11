@@ -1,3 +1,5 @@
+import { request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { LIMITS } from "@doc-chat/shared";
@@ -6,6 +8,7 @@ import request from "supertest";
 import { afterAll, describe, expect, it } from "vitest";
 import { createMemoryStore, type ObjectStore } from "../src/object-store.js";
 import { inspectPdfFile } from "../src/upload/inspect-worker.js";
+import { createLimiter } from "../src/upload/limiter.js";
 import { cleanName } from "../src/upload/receive.js";
 import { APP_ORIGIN, buildTestApp } from "./helpers.js";
 
@@ -24,9 +27,11 @@ const store: ObjectStore = {
     for (const k of keys) stored.delete(k);
   },
 };
+const limiter = createLimiter({ max: 3, maxWaitMs: 150 });
 const { app, pool, close } = buildTestApp(
   {},
   {
+    upload: { limiter, receiveTimeoutMs: 400 },
     store,
     enqueue: async (_tx, name, data) => {
       if (failEnqueue) throw Object.assign(new Error("boom"), { code: "XX000" });
@@ -246,6 +251,10 @@ describe("upload", () => {
     expect(cleanName("C:\\docs\\q3 report.pdf")).toEqual({ fileName: "q3 report.pdf", title: "q3 report" });
     expect(cleanName("\u0001\u0002.pdf").title).toBe("Untitled");
     expect(cleanName("   ").fileName).toBe("Untitled");
+    expect(cleanName("..")).toEqual({ fileName: "Untitled", title: "Untitled" });
+    expect(cleanName(".")).toEqual({ fileName: "Untitled", title: "Untitled" });
+    expect(cleanName(".pdf")).toEqual({ fileName: "Untitled.pdf", title: "Untitled" });
+    expect(cleanName("...docx")).toEqual({ fileName: "Untitled.docx", title: "Untitled" });
     const long = cleanName(`${"a".repeat(300)}.pdf`);
     expect(long.title).toHaveLength(120 - 4);
     expect(long.fileName).toHaveLength(120);
@@ -258,6 +267,77 @@ describe("inspect worker", () => {
     const path = new URL("../../../packages/rag/test/fixtures/headings.pdf", import.meta.url).pathname;
     expect(await inspectPdfFile(path, 1)).toEqual({ kind: "corrupt" });
     expect((await inspectPdfFile(path)).kind).toBe("ok");
+  });
+});
+
+describe("upload limits", () => {
+  it("a request that waits past the limit gets 503 busy; one that gets a slot in time succeeds", async () => {
+    const small = createLimiter({ max: 3, maxWaitMs: 50 });
+    const held = await Promise.all([small.acquire(), small.acquire(), small.acquire()]);
+    const waiting = small.acquire();
+    await expect(waiting).rejects.toMatchObject({ status: 503, code: "busy", retryAfterSeconds: 60 });
+    const queued = small.acquire();
+    held[0]!();
+    (await queued)();
+    for (const release of held.slice(1)) release();
+  });
+
+  it("the route answers 503 busy while every inspection slot is taken, and cleans up", async () => {
+    const { agent, userId } = await newUser();
+    const releases = await Promise.all([limiter.acquire(), limiter.acquire(), limiter.acquire()]);
+    try {
+      const r = await post(agent, makePdf(1, "busy"), "busy.pdf");
+      expect(r.status).toBe(503);
+      expect(r.body).toEqual({
+        code: "busy",
+        message: "The server is busy. Please try again in a minute.",
+        retryAfterSeconds: 60,
+      });
+      expect(r.headers["retry-after"]).toBe("60");
+    } finally {
+      for (const release of releases) release();
+    }
+    expect(await keysOf(userId)).toEqual([]);
+    expect(tempDirs()).toEqual([]);
+    expect((await post(agent, makePdf(1, "busy"), "busy.pdf")).status).toBe(201);
+  });
+
+  it("a slow-drip body gets 408 upload_timeout and leaves no temp files", async () => {
+    const server = app.listen(0, "127.0.0.1");
+    try {
+      const cookie = String((await request(app).get("/api/me")).headers["set-cookie"]?.[0]).split(";")[0]!;
+      const port = (server.address() as AddressInfo).port;
+      const boundary = "SLOW";
+      const res = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            port,
+            host: "127.0.0.1",
+            method: "POST",
+            path: "/api/documents",
+            headers: { "content-type": `multipart/form-data; boundary=${boundary}`, origin: APP_ORIGIN, cookie },
+          },
+          (r) => {
+            let body = "";
+            r.on("data", (c: Buffer) => (body += c.toString()));
+            r.on("end", () => resolve({ status: r.statusCode ?? 0, body }));
+          },
+        );
+        req.on("error", reject);
+        req.write(
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="slow.txt"\r\nContent-Type: text/plain\r\n\r\nhello`,
+        ); // and then nothing
+      });
+      expect(res.status).toBe(408);
+      expect(JSON.parse(res.body)).toEqual({
+        code: "upload_timeout",
+        message: "The upload took too long. Please try again.",
+      });
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+    expect(tempDirs()).toEqual([]);
   });
 });
 

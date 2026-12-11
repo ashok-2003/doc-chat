@@ -21,6 +21,7 @@ import { Router, type Request, type RequestHandler } from "express";
 import type { Logger } from "pino";
 import type { AppDeps } from "../deps.js";
 import { HttpError } from "../errors.js";
+import { defaultLimiter } from "../upload/limiter.js";
 import { inspectPdfFile } from "../upload/inspect-worker.js";
 import { cleanName, receiveFile } from "../upload/receive.js";
 
@@ -50,12 +51,13 @@ function toHttpError(error: unknown): unknown {
  */
 export function documentsRouter(deps: AppDeps, requireUser: RequestHandler, log: Logger): Router {
   const { pool, store, enqueue } = deps;
+  const limiter = deps.upload?.limiter ?? defaultLimiter();
 
   async function upload(req: Request, documentId?: string): Promise<DocumentDto> {
     const userId = req.userId;
     const dir = await mkdtemp(join(tmpdir(), "doc-chat-upload-"));
     try {
-      const file = await receiveFile(req, dir);
+      const file = await receiveFile(req, dir, deps.upload?.receiveTimeoutMs);
       if (file.bytes === 0) throw new HttpError(422, "corrupt_file");
       const { fileName, title } = cleanName(file.rawName);
       const kind = sniffKind(file.head, fileName);
@@ -63,14 +65,17 @@ export function documentsRouter(deps: AppDeps, requireUser: RequestHandler, log:
 
       let pages: number | null = null;
       if (kind === "pdf") {
-        const verdict = await inspectPdfFile(file.path);
+        const release = await limiter.acquire();
+        const verdict = await inspectPdfFile(file.path).finally(release);
         if (verdict.kind === "encrypted") throw new HttpError(422, "encrypted_pdf");
         if (verdict.kind === "corrupt") throw new HttpError(422, "corrupt_file");
         if (verdict.pages > LIMITS.file.maxPages) throw new HttpError(422, "too_many_pages");
         pages = verdict.pages;
       } else if (kind === "docx") {
         // Central directory only; the zip is never inflated here.
-        if ((await checkDocxZip(await readFile(file.path))) !== "ok") throw new HttpError(422, "corrupt_file");
+        const release = await limiter.acquire();
+        const zip = await readFile(file.path).then(checkDocxZip).finally(release);
+        if (zip !== "ok") throw new HttpError(422, "corrupt_file");
       }
 
       const fileKey = `users/${userId}/files/${randomUUID()}`;

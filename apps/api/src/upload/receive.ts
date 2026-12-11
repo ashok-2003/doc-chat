@@ -14,6 +14,7 @@ const HEAD_BYTES = 4096;
 const MAX_NAME_CHARS = 120;
 const MAX_EXT_CHARS = 20;
 const FIELD = "file";
+export const RECEIVE_TIMEOUT_MS = 60_000;
 
 export type ReceivedFile = {
   path: string;
@@ -39,17 +40,18 @@ export function cleanName(raw: string): { fileName: string; title: string } {
   const dot = name.lastIndexOf(".");
   const hasExt = dot >= 0 && name.length - dot <= MAX_EXT_CHARS;
   const ext = hasExt ? name.slice(dot) : "";
-  const stem = (hasExt ? name.slice(0, dot) : name).trim();
+  let stem = (hasExt ? name.slice(0, dot) : name).trim();
+  if (/^\.*$/u.test(stem)) stem = ""; // empty or only dots ("..", ".") is no name
   const clip = (s: string, n: number): string => Array.from(s).slice(0, n).join("").trim();
   const shortStem = clip(stem, MAX_NAME_CHARS - Array.from(ext).length);
   return {
-    fileName: shortStem === "" && ext === "" ? "Untitled" : `${shortStem}${ext}`,
+    fileName: `${shortStem === "" ? "Untitled" : shortStem}${ext === "." ? "" : ext}`,
     title: shortStem === "" ? "Untitled" : shortStem,
   };
 }
 
 /** Streams the one multipart "file" part into `dir`. Throws HttpError: 413 too large, 400 malformed, 422 empty is the caller's. */
-export function receiveFile(req: Request, dir: string): Promise<ReceivedFile> {
+export function receiveFile(req: Request, dir: string, timeoutMs = RECEIVE_TIMEOUT_MS): Promise<ReceivedFile> {
   return new Promise((resolve, reject) => {
     let parser: busboy.Busboy;
     try {
@@ -66,9 +68,11 @@ export function receiveFile(req: Request, dir: string): Promise<ReceivedFile> {
     let settled = false;
     let stored: Promise<ReceivedFile> | undefined;
     let out: ReturnType<typeof createWriteStream> | undefined;
+    const timer = setTimeout(() => fail(new HttpError(408, "upload_timeout")), timeoutMs);
     const fail = (error: HttpError): void => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       req.unpipe(parser);
       out?.destroy();
       reject(error);
@@ -119,6 +123,7 @@ export function receiveFile(req: Request, dir: string): Promise<ReceivedFile> {
         (file) => {
           if (settled) return;
           settled = true;
+          clearTimeout(timer);
           resolve(file);
         },
         () => fail(new HttpError(400, "invalid_request")),
