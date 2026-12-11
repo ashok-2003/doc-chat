@@ -14,9 +14,16 @@ export async function getCorpusRev(tx: UserTx): Promise<number> {
   return row?.rev ?? 0;
 }
 
-/** Holds the corpus lock (the user's users_corpus row) until the transaction ends. */
+/**
+ * Holds the corpus lock (the user's users_corpus row) until the transaction ends, revision unchanged. An upsert, so it
+ * locks even when the row is missing: it creates it, and a concurrent transaction creating the same row makes it wait.
+ */
 export async function lockCorpus(tx: UserTx): Promise<void> {
-  await tx.client.query("SELECT 1 FROM users_corpus WHERE user_id = $1 FOR UPDATE", [tx.userId]);
+  await tx.client.query(
+    `INSERT INTO users_corpus (user_id) VALUES ($1)
+     ON CONFLICT (user_id) DO UPDATE SET rev = users_corpus.rev`,
+    [tx.userId],
+  );
 }
 
 /**

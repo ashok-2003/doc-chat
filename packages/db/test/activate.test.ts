@@ -14,6 +14,8 @@ import {
   putChunkContents,
   putPageParses,
   schema,
+  setVersionState,
+  StaleVersionError,
   withUser,
   writeVersionChunks,
   writeVersionPages,
@@ -48,6 +50,17 @@ const hashesOf = async (tx: UserTx, table: "chunk_contents" | "page_parses") => 
   const column = table === "chunk_contents" ? "hash" : "page_hash";
   const { rows } = await tx.client.query<{ hash: string }>(`SELECT ${column} AS hash FROM ${table} ORDER BY 1`);
   return rows.map((row) => row.hash);
+};
+
+/** chunk_contents fields for content no version uses. */
+const unusedChunk = {
+  embedModel: EMBED_MODEL,
+  kind: "text" as const,
+  lang: "en" as const,
+  content: "Unused",
+  prefix: "Contract",
+  flagged: false,
+  embedding: vector(2),
 };
 
 describe("document lifecycle: caches and version switch", () => {
@@ -251,36 +264,111 @@ describe("document lifecycle: caches and version switch", () => {
     expect(await jobsFor(life.boss, "purge-files", u)).toEqual([{ userId: u, keys: [v1Input.fileKey] }]);
   });
 
-  it("activating the active version again replaces nothing", async () => {
+  it("re-activating the active, ready version changes nothing: no rev bump, no garbage collection", async () => {
     const u = await createTestUser(life.pool);
     const run = <T>(fn: (tx: UserTx) => Promise<T>) => withUser(life.pool, u, fn);
     const v1 = await run((tx) => createUpload(tx, life.enqueue, fileInput("Contract")));
     await run((tx) => fakeIngest(tx, v1.versionId, { pages: ["page"], chunks: ["chunk"] }));
     await run((tx) => activateVersion(tx, life.enqueue, v1.versionId));
+    // Content no version uses: a collection would remove it.
+    await run((tx) => putChunkContents(tx, [{ ...unusedChunk, hash: "unused" }]));
+    const rev = await run((tx) => getCorpusRev(tx));
 
     expect(await run((tx) => activateVersion(tx, life.enqueue, v1.versionId))).toEqual({ supersededVersionId: null });
     expect(await run((tx) => getVersion(tx, v1.versionId))).toMatchObject({ status: "ready", isActive: true });
     expect(await run((tx) => activeChunks(tx.client, v1.documentId))).toEqual([chunkText("chunk")]);
+    expect(await run((tx) => getCorpusRev(tx))).toBe(rev);
+    expect(await run((tx) => existingChunkHashes(tx, ["unused"], EMBED_MODEL))).toEqual(new Set(["unused"]));
     expect(await jobsFor(life.boss, "purge-files", u)).toEqual([]);
   });
 
-  it("refuses to activate a missing, superseded or another user's version", async () => {
+  it("re-activating an active version that is not ready (a resumed partial ingest) makes it ready and bumps the rev", async () => {
+    const u = await createTestUser(life.pool);
+    const run = <T>(fn: (tx: UserTx) => Promise<T>) => withUser(life.pool, u, fn);
+    const v1 = await run((tx) => createUpload(tx, life.enqueue, fileInput("Contract")));
+    await run((tx) => fakeIngest(tx, v1.versionId, { pages: ["page-1"], chunks: ["part-1"] }));
+    await run((tx) => activateVersion(tx, life.enqueue, v1.versionId));
+    await run((tx) => setVersionState(tx, v1.versionId, { status: "waiting_budget" }));
+    const rev = await run((tx) => getCorpusRev(tx));
+
+    // Resumed: every page read now, so the version's chunks grow and it is activated again.
+    await run((tx) => fakeIngest(tx, v1.versionId, { pages: ["page-1", "page-2"], chunks: ["part-1", "part-2"] }));
+    expect(await run((tx) => activateVersion(tx, life.enqueue, v1.versionId))).toEqual({ supersededVersionId: null });
+    expect(await run((tx) => getVersion(tx, v1.versionId))).toMatchObject({ status: "ready", isActive: true });
+    expect(await run((tx) => activeChunks(tx.client, v1.documentId))).toEqual([
+      chunkText("part-1"),
+      chunkText("part-2"),
+    ]);
+    expect(await run((tx) => getCorpusRev(tx))).toBe(rev + 1);
+    expect(await jobsFor(life.boss, "purge-files", u)).toEqual([]);
+  });
+
+  it("refuses to activate a missing or another user's version", async () => {
+    const u = await createTestUser(life.pool);
+    const other = await createTestUser(life.pool);
+    const theirs = await withUser(life.pool, other, (tx) => createUpload(tx, life.enqueue, fileInput("Theirs")));
+
+    for (const versionId of [randomUUID(), theirs.versionId]) {
+      await expect(withUser(life.pool, u, (tx) => activateVersion(tx, life.enqueue, versionId))).rejects.toBeInstanceOf(
+        NotFoundError,
+      );
+    }
+    expect(await withUser(life.pool, other, (tx) => getVersion(tx, theirs.versionId))).toMatchObject({
+      status: "queued",
+      isActive: false,
+    });
+  });
+
+  it("refuses to activate a superseded version", async () => {
     const u = await createTestUser(life.pool);
     const run = <T>(fn: (tx: UserTx) => Promise<T>) => withUser(life.pool, u, fn);
     const v1 = await run((tx) => createUpload(tx, life.enqueue, fileInput("Contract")));
     await run((tx) => activateVersion(tx, life.enqueue, v1.versionId));
     const v2 = await run((tx) => createUpload(tx, life.enqueue, fileInput("Contract", { documentId: v1.documentId })));
     await run((tx) => activateVersion(tx, life.enqueue, v2.versionId));
-    const other = await createTestUser(life.pool);
-    const theirs = await withUser(life.pool, other, (tx) => createUpload(tx, life.enqueue, fileInput("Theirs")));
+    const rev = await run((tx) => getCorpusRev(tx));
 
-    for (const versionId of [randomUUID(), v1.versionId, theirs.versionId]) {
-      await expect(run((tx) => activateVersion(tx, life.enqueue, versionId))).rejects.toBeInstanceOf(NotFoundError);
-    }
-    expect(await run((tx) => getVersion(tx, v2.versionId))).toMatchObject({ isActive: true });
-    expect(await withUser(life.pool, other, (tx) => getVersion(tx, theirs.versionId))).toMatchObject({
-      status: "queued",
-    });
+    await expect(run((tx) => activateVersion(tx, life.enqueue, v1.versionId))).rejects.toBeInstanceOf(
+      StaleVersionError,
+    );
+    expect(await run((tx) => getVersion(tx, v1.versionId))).toMatchObject({ status: "superseded", isActive: false });
+    expect(await run((tx) => getVersion(tx, v2.versionId))).toMatchObject({ status: "ready", isActive: true });
+    expect(await run((tx) => getCorpusRev(tx))).toBe(rev);
+  });
+
+  it("refuses to activate a failed version, even after its file was uploaded again", async () => {
+    const u = await createTestUser(life.pool);
+    const run = <T>(fn: (tx: UserTx) => Promise<T>) => withUser(life.pool, u, fn);
+    const input = fileInput("Contract");
+    const failed = await run((tx) => createUpload(tx, life.enqueue, input));
+    await run((tx) => setVersionState(tx, failed.versionId, { status: "failed" }));
+    const again = await run((tx) => createUpload(tx, life.enqueue, { ...input, fileKey: "files/again" }));
+
+    await expect(run((tx) => activateVersion(tx, life.enqueue, failed.versionId))).rejects.toBeInstanceOf(
+      StaleVersionError,
+    );
+    expect(await run((tx) => getVersion(tx, failed.versionId))).toMatchObject({ status: "failed", isActive: false });
+    expect(await run((tx) => getVersion(tx, again.versionId))).toMatchObject({ status: "queued" });
+  });
+
+  it("refuses to activate an older version over a newer active one", async () => {
+    const u = await createTestUser(life.pool);
+    const run = <T>(fn: (tx: UserTx) => Promise<T>) => withUser(life.pool, u, fn);
+    const v1 = await run((tx) => createUpload(tx, life.enqueue, fileInput("Contract")));
+    await run((tx) => setVersionState(tx, v1.versionId, { status: "failed" }));
+    const v2 = await run((tx) => createUpload(tx, life.enqueue, fileInput("Contract", { documentId: v1.documentId })));
+    await run((tx) => activateVersion(tx, life.enqueue, v2.versionId));
+    // A stale job brings v1 back to a processing status and tries to activate it.
+    await run((tx) => setVersionState(tx, v1.versionId, { status: "indexing" }));
+    const rev = await run((tx) => getCorpusRev(tx));
+
+    await expect(run((tx) => activateVersion(tx, life.enqueue, v1.versionId))).rejects.toBeInstanceOf(
+      StaleVersionError,
+    );
+    expect(await run((tx) => getVersion(tx, v2.versionId))).toMatchObject({ status: "ready", isActive: true });
+    expect(await run((tx) => getVersion(tx, v1.versionId))).toMatchObject({ status: "indexing", isActive: false });
+    expect(await run((tx) => getCorpusRev(tx))).toBe(rev);
+    expect(await jobsFor(life.boss, "purge-files", u)).toEqual([]);
   });
 
   it("getCorpusRev is 0 for a new user", async () => {

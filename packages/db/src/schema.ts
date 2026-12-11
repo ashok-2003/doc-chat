@@ -51,7 +51,10 @@ export const users = pgTable("users", {
   lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-/** The user's corpus revision: bumped on any upload, version switch or delete; part of every cache key. */
+/**
+ * The user's corpus revision, part of every cache key: bumped on every version switch and delete, not on upload (a
+ * queued version is not retrievable until it is activated).
+ */
 export const usersCorpus = pgTable("users_corpus", {
   userId: uuid("user_id")
     .primaryKey()

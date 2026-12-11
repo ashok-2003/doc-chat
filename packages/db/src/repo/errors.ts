@@ -50,6 +50,17 @@ export class NotFoundError extends Error {
 }
 
 /**
+ * activateVersion was asked to activate a version that can no longer become active: it was replaced (superseded),
+ * failed (its file is purged), or is older than the document's active version. A stale or duplicate job: nothing changed.
+ */
+export class StaleVersionError extends Error {
+  constructor() {
+    super("This version can no longer become the active version.");
+    this.name = "StaleVersionError";
+  }
+}
+
+/**
  * writeVersionChunks found a chunk whose content is not in chunk_contents: never written, or garbage-collected after
  * the ingest found it cached. Nothing was kept; running the ingest again embeds the missing chunk.
  */

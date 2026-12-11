@@ -2,14 +2,17 @@
 // built from the document.
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type pg from "pg";
 import {
   activateVersion,
   createUpload,
   deleteDocument,
   getCorpusRev,
+  MissingChunkContentError,
   schema,
   setVersionState,
   withUser,
+  writeVersionChunks,
   type UserTx,
 } from "../src/index.js";
 import { createTestUser } from "../src/testing.js";
@@ -197,4 +200,128 @@ describe("document lifecycle: delete", () => {
     expect(await jobsFor(life.boss, "purge-files", u)).toEqual([]);
     await withUser(life.pool, other, async (tx) => expect(await countRows(tx, "document_versions")).toBe(1));
   });
+});
+
+/** A promise and the function that resolves it. */
+function gate<T = void>(): { promise: Promise<T>; open: (value: T) => void } {
+  let open!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => (open = resolve));
+  return { promise, open };
+}
+
+/** Waits until backend `pid` is blocked on a lock, or until `settled` settles (it never blocked). */
+async function blockedOrSettled(pool: pg.Pool, pid: Promise<number>, settled: Promise<unknown>): Promise<void> {
+  let done = false;
+  settled.then(
+    () => (done = true),
+    () => (done = true),
+  );
+  const backend = await Promise.race([
+    pid,
+    settled.then(
+      () => null,
+      () => null,
+    ),
+  ]);
+  while (!done && backend !== null) {
+    const { rows } = await pool.query<{ wait: string | null }>(
+      "SELECT wait_event_type AS wait FROM pg_stat_activity WHERE pid = $1",
+      [backend],
+    );
+    if (rows[0]?.wait === "Lock") return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+const backendPid = async (tx: UserTx) =>
+  (await tx.client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]!.pid;
+
+// An ingest found chunk "x" cached (existingChunkHashes) and points its version at it; meanwhile a delete makes "x"
+// unreferenced and garbage-collects it. The corpus lock decides the order: the chunk write either fails and is retried,
+// or lands first and keeps "x". With or without the user's users_corpus row (the lock must not depend on it).
+describe("document lifecycle: delete racing an ingest's chunk write", () => {
+  let life: Lifecycle;
+  const row = { ordinal: 0, contentHash: "x", pageStart: 1, pageEnd: 1, headingPath: [], confidence: "high" as const };
+
+  beforeAll(async () => {
+    life = await startLifecycle();
+  });
+
+  afterAll(async () => {
+    await life.stop();
+  });
+
+  /** Document B's version is the only user of chunk "x"; version V (another document) is being ingested. */
+  async function seed(corpusRow: "present" | "missing") {
+    const u = await createTestUser(life.pool);
+    const run = <T>(fn: (tx: UserTx) => Promise<T>) => withUser(life.pool, u, fn);
+    const b = await run((tx) => createUpload(tx, life.enqueue, fileInput("B")));
+    await run((tx) => fakeIngest(tx, b.versionId, { pages: ["page-b"], chunks: ["x"] }));
+    await run((tx) => activateVersion(tx, life.enqueue, b.versionId));
+    const v = await run((tx) => createUpload(tx, life.enqueue, fileInput("Pending")));
+    if (corpusRow === "missing") await run((tx) => tx.client.query("DELETE FROM users_corpus"));
+    return { u, run, documentB: b.documentId, versionV: v.versionId };
+  }
+
+  const state = (run: (fn: (tx: UserTx) => Promise<unknown>) => Promise<unknown>, versionV: string) =>
+    run(async (tx) => ({
+      x: await countRows(tx, "chunk_contents", { column: "hash", values: ["x"] }),
+      vChunks: await countRows(tx, "version_chunks", { column: "version_id", values: [versionV] }),
+    }));
+
+  it.each(["present", "missing"] as const)(
+    "a chunk write that waits for the collection fails with MissingChunkContentError (corpus row %s)",
+    async (corpusRow) => {
+      const { u, run, documentB, versionV } = await seed(corpusRow);
+
+      const collected = gate();
+      const release = gate();
+      const deletion = withUser(life.pool, u, async (tx) => {
+        await deleteDocument(tx, life.enqueue, documentB);
+        collected.open();
+        await release.promise; // Garbage collected, not committed: the corpus lock is held.
+      });
+      await Promise.race([collected.promise, deletion]);
+
+      const pid = gate<number>();
+      const write = withUser(life.pool, u, async (tx) => {
+        pid.open(await backendPid(tx));
+        await writeVersionChunks(tx, versionV, [row]);
+      });
+      await blockedOrSettled(life.pool, pid.promise, write);
+      release.open();
+      await deletion;
+
+      await expect(write).rejects.toBeInstanceOf(MissingChunkContentError);
+      expect(await state(run, versionV)).toEqual({ x: 0, vChunks: 0 });
+    },
+  );
+
+  it.each(["present", "missing"] as const)(
+    "a chunk write that commits first keeps its chunk from the collection (corpus row %s)",
+    async (corpusRow) => {
+      const { u, run, documentB, versionV } = await seed(corpusRow);
+
+      const written = gate();
+      const release = gate();
+      const write = withUser(life.pool, u, async (tx) => {
+        await writeVersionChunks(tx, versionV, [row]);
+        written.open();
+        await release.promise; // Written and checked, not committed: the corpus lock is held.
+      });
+      await Promise.race([written.promise, write]);
+
+      const pid = gate<number>();
+      const deletion = withUser(life.pool, u, async (tx) => {
+        pid.open(await backendPid(tx));
+        return deleteDocument(tx, life.enqueue, documentB);
+      });
+      await blockedOrSettled(life.pool, pid.promise, deletion);
+      release.open();
+      await write;
+
+      expect(await deletion).toBe(true);
+      expect(await state(run, versionV)).toEqual({ x: 1, vChunks: 1 });
+    },
+  );
 });
