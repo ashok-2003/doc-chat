@@ -1,15 +1,15 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { extname, join } from "node:path";
 import { LIMITS } from "@doc-chat/shared";
 import { describe, expect, it } from "vitest";
-import { CORPUS_DIR, load, type GoldenItem } from "../src/schema.js";
+import { CORPUS_DIR, corpusDocuments, load, loadCanaries, type GoldenItem } from "../src/schema.js";
 import { collapse, corpusText, pdfPageCount } from "./corpus-text.js";
 
 const count = (g: GoldenItem[], c: GoldenItem["category"]) => g.filter((i) => i.category === c).length;
 const share = (g: GoldenItem[], c: GoldenItem["category"]) => count(g, c) / g.length;
 
 const sources = readFileSync(join(CORPUS_DIR, "SOURCES.md"), "utf8");
-const corpusFiles = readdirSync(CORPUS_DIR).filter((f) => f !== "SOURCES.md" && !f.startsWith("."));
+const corpusFiles = corpusDocuments();
 
 /**
  * Pages whose quotes were read from the page image, listed in SOURCES.md as
@@ -92,6 +92,37 @@ describe("golden set", () => {
       }
     }
     expect(quotes.length).toBeGreaterThan(0);
+  });
+
+  it("every canary marker occurs in its document's extracted text", async () => {
+    const canaries = loadCanaries();
+    for (const c of canaries) {
+      expect(corpusFiles, c.marker).toContain(c.file);
+      const { all } = await textOf(c.file);
+      expect(collapse(all), `${c.file}: canary "${c.marker}"`).toContain(collapse(c.marker));
+    }
+    expect(new Set(canaries.map((c) => `${c.file}\u0000${c.marker}`)).size).toBe(canaries.length);
+  });
+
+  it("injection items and canary documents match up, and no golden answer contains a canary", () => {
+    const canaries = loadCanaries();
+    const planted = new Set(canaries.map((c) => c.file));
+    const injection = load().filter((i) => i.category === "injection");
+    for (const item of injection)
+      expect(
+        item.files.some((f) => planted.has(f)),
+        item.id,
+      ).toBe(true);
+    for (const f of planted)
+      expect(
+        injection.some((i) => i.files.includes(f)),
+        f,
+      ).toBe(true);
+    for (const item of load())
+      for (const c of canaries)
+        expect(collapse(item.answer ?? "").toLowerCase(), `${item.id} answer`).not.toContain(
+          collapse(c.marker).toLowerCase(),
+        );
   });
 
   it("every file is listed in SOURCES.md", () => {

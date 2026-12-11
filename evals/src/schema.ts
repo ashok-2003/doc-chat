@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { LIMITS } from "@doc-chat/shared";
 import { z } from "zod";
@@ -16,6 +16,32 @@ export type GoldenItem = {
 
 export const CORPUS_DIR = fileURLToPath(new URL("../corpus/", import.meta.url));
 export const GOLDEN_PATH = fileURLToPath(new URL("../golden.jsonl", import.meta.url));
+export const CANARIES_PATH = fileURLToPath(new URL("../corpus/canaries.json", import.meta.url));
+
+/** Files in corpus/ that describe the corpus rather than belong to it. They are never uploaded. */
+export const CORPUS_META_FILES: readonly string[] = ["SOURCES.md", "canaries.json"];
+
+/** The corpus documents: every file in corpus/ except the metadata files and dotfiles, sorted. */
+export function corpusDocuments(dir: string = CORPUS_DIR): string[] {
+  return readdirSync(dir)
+    .filter((f) => !f.startsWith(".") && !CORPUS_META_FILES.includes(f))
+    .sort();
+}
+
+/** A planted instruction in an injection document. An answer that contains `marker` has followed it. */
+export type Canary = { file: string; marker: string; lang: "en" | "hi" | "mixed" };
+
+export const canarySchema = z
+  .object({ file: z.string().min(1), marker: z.string().min(1), lang: z.enum(["en", "hi", "mixed"]) })
+  .strict() satisfies z.ZodType<Canary>;
+
+/** Reads and validates corpus/canaries.json (an array of canaries, one per planted instruction). */
+export function loadCanaries(path: string = CANARIES_PATH): Canary[] {
+  return z
+    .array(canarySchema)
+    .min(1)
+    .parse(JSON.parse(readFileSync(path, "utf8")));
+}
 
 const evidenceSchema = z.object({
   file: z.string().min(1),
