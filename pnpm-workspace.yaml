@@ -15,4 +15,6 @@ catalog:
 
 # pnpm 12 refuses to run install scripts unless approved here.
 # Add a package here (name: true) only when it needs its install script; none do yet.
-allowBuilds: {}
+allowBuilds:
+  # The script only checks the platform binary, which comes from esbuild's optional @esbuild/* package.
+  esbuild: false
