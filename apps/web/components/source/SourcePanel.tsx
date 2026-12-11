@@ -5,7 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { TriangleAlert, X } from "lucide-react";
 import dynamic from "next/dynamic";
 import { Button } from "@/components/ui/button";
-import { getSource, sourceOrdinal } from "@/lib/api";
+import { getSource } from "@/lib/api";
 import { splitByQuote } from "@/lib/highlight";
 
 // react-pdf touches browser APIs; load it on the client only.
@@ -23,7 +23,7 @@ function pages(start: number | null, end: number | null): string | null {
 
 export function SourcePanel({ citation, onClose }: { citation: CitationDto; onClose: () => void }) {
   const source = useQuery({
-    queryKey: ["source", citation.versionId, sourceOrdinal(citation)],
+    queryKey: ["source", citation.versionId, citation.contentHash],
     queryFn: () => getSource(citation),
   });
   const data = source.data;

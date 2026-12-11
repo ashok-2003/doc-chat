@@ -89,16 +89,7 @@ export async function* ask(
   yield* parseSse(res.body);
 }
 
-/**
- * The source route is keyed by the chunk's ordinal. CitationDto does not carry it yet, so use `ordinal` when the API
- * sends one and fall back to the citation number. Kept in one place so the contract gap is a one-line fix.
- */
-export function sourceOrdinal(c: CitationDto): number {
-  const ordinal = (c as CitationDto & { ordinal?: number }).ordinal;
-  return typeof ordinal === "number" ? ordinal : c.n;
-}
-
 export async function getSource(c: CitationDto): Promise<SourceDto> {
-  const res = await call(`/api/sources/${encodeURIComponent(c.versionId)}/${sourceOrdinal(c)}`);
+  const res = await call(`/api/sources/${encodeURIComponent(c.versionId)}/${encodeURIComponent(c.contentHash)}`);
   return res.json();
 }

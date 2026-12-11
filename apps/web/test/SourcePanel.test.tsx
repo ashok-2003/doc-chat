@@ -17,6 +17,15 @@ const base = { prefix: "", pageStart: 3, pageEnd: 4, headingPath: ["Termination"
 afterEach(() => vi.restoreAllMocks());
 
 describe("SourcePanel", () => {
+  it("fetches /api/sources/<versionId>/<contentHash> for the cited passage", async () => {
+    show(
+      { ...base, mime: "text/plain", text: "a termination fee of $25,000" },
+      cite(1, { versionId: "ver 9", contentHash: "ab/c" }),
+    );
+    await screen.findByTestId("source-panel");
+    expect(vi.mocked(fetch).mock.calls[0]?.[0]).toBe("/api/sources/ver%209/ab%2Fc");
+  });
+
   it("highlights the quote in a text source and shows pages and headings", async () => {
     show(
       { ...base, mime: "text/plain", text: "Upon exit, Customer pays A TERMINATION FEE OF $25,000 within 30 days." },
