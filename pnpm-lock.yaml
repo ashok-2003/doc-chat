@@ -390,10 +390,50 @@ importers:
         version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1)(@noble/hashes@1.8.2))(vite@8.4.2(@types/node@24.19.5)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
   apps/worker:
+    dependencies:
+      '@doc-chat/ai':
+        specifier: workspace:*
+        version: link:../../packages/ai
+      '@doc-chat/api':
+        specifier: workspace:*
+        version: link:../api
+      '@doc-chat/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@doc-chat/rag':
+        specifier: workspace:*
+        version: link:../../packages/rag
+      '@doc-chat/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      ioredis:
+        specifier: 6.1.1
+        version: 6.1.1
+      pg:
+        specifier: 8.23.1
+        version: 8.23.1
+      pg-boss:
+        specifier: 12.41.0
+        version: 12.41.0(@opentelemetry/api@1.10.0)
+      pino:
+        specifier: 10.4.0
+        version: 10.4.0
+      tsx:
+        specifier: 4.23.15
+        version: 4.23.15
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
     devDependencies:
+      '@cantoo/pdf-lib':
+        specifier: 2.11.1
+        version: 2.11.1(html-entities@2.6.0)
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.5
+      '@types/pg':
+        specifier: 8.23.1
+        version: 8.23.1
       typescript:
         specifier: 'catalog:'
         version: 6.0.3

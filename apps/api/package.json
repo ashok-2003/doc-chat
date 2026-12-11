@@ -3,14 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "scripts": {
-    "build": "tsc -p tsconfig.json --noEmit",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint .",
-    "test": "vitest run",
-    "start": "tsx src/server.ts",
-    "dev": "tsx watch src/server.ts"
-  },
   "devDependencies": {
     "@types/cookie-parser": "1.4.10",
     "@types/express": "5.0.6",
@@ -37,5 +29,16 @@
     "pino": "10.4.0",
     "tsx": "4.23.15",
     "zod": "catalog:"
+  },
+  "exports": {
+    "./object-store": "./src/object-store.ts"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json --noEmit",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "start": "tsx src/server.ts",
+    "dev": "tsx watch src/server.ts"
   }
 }
