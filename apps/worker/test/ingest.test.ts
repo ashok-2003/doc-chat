@@ -2,7 +2,8 @@ import { BudgetExhaustedError } from "@doc-chat/ai";
 import { deleteDocument, hybridSearch, withUser } from "@doc-chat/db";
 import { RAG } from "@doc-chat/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ingestVersion } from "../src/ingest.js";
+import { randomUUID } from "node:crypto";
+import { failVersion, ingestVersion } from "../src/ingest.js";
 import { purgeFiles } from "../src/purge.js";
 import {
   jobs,
@@ -304,6 +305,182 @@ describe("ingestVersion", () => {
     expect((await version(env, u, b.versionId))?.stats.chunksTotal).toBe(3);
     expect((await chunkRows(u)).length).toBe(3);
     expect((await search(u, "alpha beta gamma")).length).toBeGreaterThan(0);
+  });
+});
+
+describe("one run per version", () => {
+  const snapshot = (userId: string, versionId: string) =>
+    withUser(env.pool, userId, async (tx) => {
+      const q = async (sql: string) => (await tx.client.query(sql, [versionId])).rows;
+      return {
+        version: (await q("SELECT status, error, stats FROM document_versions WHERE id = $1"))[0],
+        chunks: await q("SELECT ordinal, content_hash FROM version_chunks WHERE version_id = $1 ORDER BY ordinal"),
+        pages: await q("SELECT page_no, page_hash FROM version_pages WHERE version_id = $1 ORDER BY page_no"),
+      };
+    });
+
+  it("two concurrent jobs for one version: one runs, the other is busy and embeds nothing", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "c.pdf", bytes: await makePdf(pages(4)) });
+    const { deps, spy } = makeDeps(env, { embedDelayMs: 300 });
+    const results = await Promise.all([ingestVersion(deps, v), ingestVersion(deps, v)]);
+    expect([...results].sort()).toEqual(["busy", "done"]);
+    expect(spy.calls).toBe(1); // exactly one run's embedding calls
+    expect((await version(env, u, v.versionId))?.status).toBe("ready");
+  });
+
+  it("releases the lock when a run ends, so a retry can run", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "l.md", bytes: textFile("# One\n\nAlpha beta gamma.\n") });
+    const { deps, spy } = makeDeps(env);
+    spy.onCall = async () => {
+      throw new Error("provider down");
+    };
+    await expect(ingestVersion(deps, v)).rejects.toThrow("provider down");
+    spy.onCall = undefined;
+    expect(await ingestVersion(deps, v)).toBe("done");
+  });
+
+  for (const target of ["ready", "failed", "superseded"] as const) {
+    it(`a job for a ${target} version changes nothing`, async () => {
+      const u = await newUser(env);
+      const { deps, spy } = makeDeps(env);
+      const v = await upload(env, u, { name: "s.pdf", bytes: await makePdf(pages(3)) });
+      expect(await ingestVersion(deps, v)).toBe("done");
+      if (target === "failed") {
+        await withUser(env.pool, u, (tx) =>
+          tx.client.query("UPDATE document_versions SET status = 'failed', error = 'x' WHERE id = $1", [v.versionId]),
+        );
+      } else if (target === "superseded") {
+        const v2 = await upload(env, u, {
+          name: "s2.pdf",
+          documentId: v.documentId,
+          bytes: await makePdf(pages(3, { page: 2, body: ["Changed."] })),
+        });
+        expect(await ingestVersion(deps, v2)).toBe("done");
+      }
+      const before = await snapshot(u, v.versionId);
+      expect(before.version?.status).toBe(target);
+      spy.reset();
+      const outcome = await ingestVersion(deps, v);
+      expect(outcome).toBe(target === "ready" ? "done" : "gone");
+      expect(spy.calls).toBe(0);
+      expect(await snapshot(u, v.versionId)).toEqual(before);
+    });
+  }
+
+  it("a move from a terminal status is refused even when the job is already past the first check", async () => {
+    // The first job reads the version as processing, then the version is failed by someone else while it embeds.
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "m.md", bytes: textFile("# One\n\nAlpha beta gamma.\n") });
+    const { deps, spy } = makeDeps(env);
+    spy.onCall = async () => {
+      spy.onCall = undefined;
+      await withUser(env.pool, u, (tx) =>
+        tx.client.query("UPDATE document_versions SET status = 'failed', error = 'x' WHERE id = $1", [v.versionId]),
+      );
+    };
+    expect(await ingestVersion(deps, v)).toBe("gone");
+    const s = await snapshot(u, v.versionId);
+    expect(s.version?.status).toBe("failed");
+    expect(s.chunks).toEqual([]);
+  });
+});
+
+describe("activation refused as stale", () => {
+  it("fails a version still processing, with its file queued for purging", async () => {
+    const u = await newUser(env);
+    const { deps, spy } = makeDeps(env);
+    const v1 = await upload(env, u, { name: "a.md", title: "T", bytes: textFile("# One\n\nAlpha.\n") });
+    expect(await ingestVersion(deps, v1)).toBe("done");
+    const v2 = await upload(env, u, {
+      name: "b.md",
+      title: "T",
+      documentId: v1.documentId,
+      bytes: textFile("# One\n\nBeta.\n"),
+    });
+    // While v2 embeds, a newer version becomes the document's active one, so activating v2 is stale.
+    spy.onCall = async () => {
+      spy.onCall = undefined;
+      await withUser(env.pool, u, async (tx) => {
+        const id = randomUUID();
+        await tx.client.query(
+          `INSERT INTO document_versions (id, document_id, user_id, version_no, file_key, file_name, sha256, mime, bytes, status)
+           VALUES ($1, $2, $3, 3, 'k3', 'n', $4, 'text/plain', 1, 'ready')`,
+          [id, v2.documentId, u, randomUUID().replace(/-/g, "").padEnd(64, "0")],
+        );
+        await tx.client.query("UPDATE documents SET active_version_id = $1 WHERE id = $2", [id, v2.documentId]);
+      });
+    };
+    expect(await ingestVersion(deps, v2)).toBe("failed");
+    expect(await version(env, u, v2.versionId)).toMatchObject({
+      status: "failed",
+      error: "We couldn't process this file.",
+    });
+    const keys = (await jobs(env, "purge-files")).filter((j) => j.data.userId === u).flatMap((j) => j.data.keys ?? []);
+    expect(keys.filter((k) => k !== "k3")).toHaveLength(1);
+  });
+});
+
+describe("spend settlement and resumeAt", () => {
+  it("a settle failure after a good embed does not discard the vectors", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "s.md", bytes: textFile("# One\n\nAlpha beta gamma.\n") });
+    const { deps } = makeDeps(env, {
+      spend: {
+        settle: async () => {
+          throw new Error("redis down");
+        },
+      },
+    });
+    expect(await ingestVersion(deps, v)).toBe("done");
+  });
+
+  it("a settle failure does not mask the provider error", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "p.md", bytes: textFile("# One\n\nAlpha beta gamma.\n") });
+    const { deps, spy } = makeDeps(env, {
+      spend: {
+        settle: async () => {
+          throw new Error("redis down");
+        },
+      },
+    });
+    spy.onCall = async () => {
+      throw new Error("provider down");
+    };
+    await expect(ingestVersion(deps, v)).rejects.toThrow("provider down");
+  });
+
+  it("clears resumeAt when a paused job later finishes", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "r.md", bytes: textFile("# One\n\nAlpha beta gamma.\n") });
+    const paused = makeDeps(env, {
+      spend: {
+        reserve: async () => {
+          throw new BudgetExhaustedError("reading", new Date("2030-01-01T00:00:00Z"));
+        },
+      },
+    });
+    expect(await ingestVersion(paused.deps, v)).toBe("paused");
+    expect((await version(env, u, v.versionId))?.stats.resumeAt).toBe("2030-01-01T00:00:00.000Z");
+    expect(await ingestVersion(makeDeps(env).deps, v)).toBe("done");
+    expect((await version(env, u, v.versionId))?.stats.resumeAt).toBeNull();
+  });
+
+  it("clears resumeAt when a job fails", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "f.md", bytes: textFile("# One\n\nAlpha beta gamma.\n") });
+    const paused = makeDeps(env, {
+      spend: {
+        reserve: async () => {
+          throw new BudgetExhaustedError("reading", new Date("2030-01-01T00:00:00Z"));
+        },
+      },
+    });
+    expect(await ingestVersion(paused.deps, v)).toBe("paused");
+    expect(await failVersion(makeDeps(env).deps, v, "We couldn't process this file.")).toBe("failed");
+    expect((await version(env, u, v.versionId))?.stats.resumeAt).toBeNull();
   });
 });
 

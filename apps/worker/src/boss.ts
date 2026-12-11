@@ -32,7 +32,7 @@ export async function startWorker(opts: {
   boss.on("error", (error) => log("queue_error", errorFields(error)));
   await boss.start();
   const enqueue = createEnqueue(boss);
-  const deps: IngestDeps = { ...opts.deps, enqueue };
+  const deps: IngestDeps = { ...opts.deps, enqueue, log };
 
   // Queue-level settings: jobs are sent by the API without options, so these are what they run with.
   await boss.updateQueue("ingest", { expireInSeconds: 1800, retryLimit: 3, retryDelay: 30, retryBackoff: true });

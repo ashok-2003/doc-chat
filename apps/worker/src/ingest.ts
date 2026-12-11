@@ -62,10 +62,13 @@ export type IngestDeps = {
   spend: SpendGuard;
   enqueue: Enqueue;
   now?: () => Date;
+  /** Events with ids and error codes only: never document text. */
+  log?: (event: string, fields: Record<string, string | number | undefined>) => void;
 };
 
 export type IngestJob = { userId: string; versionId: string };
-export type IngestOutcome = "done" | "gone" | "failed" | "paused";
+/** "busy": another run of the same version is live; it finishes the work, so this job ends without touching anything. */
+export type IngestOutcome = "done" | "gone" | "failed" | "paused" | "busy";
 
 const PAGE_PROGRESS_EVERY = 10;
 const CHUNK_WRITE_ATTEMPTS = 3;
@@ -90,19 +93,51 @@ type Parsed = { blocks: Block[]; forceFlag: boolean; lowPages: Set<number> };
 
 /** Runs one ingest job. Retried jobs resume cheaply: everything already cached is skipped. */
 export async function ingestVersion(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
+  // pg-boss does not stop a handler whose job expired, so a retry can start while the first run is still going. One run
+  // per version: a session-level advisory lock on (hashtext("doc-chat:ingest"), hashtext(versionId)), held on a
+  // dedicated connection (one extra per running job) for the whole run. Session level, because a run is many
+  // transactions; it also dies with the connection, so a crashed worker never leaves the version locked.
+  const lock = await deps.pool.connect();
+  let healthy = true;
   try {
-    return await run(deps, job);
+    const { rows } = await lock.query<{ ok: boolean }>(
+      "SELECT pg_try_advisory_lock(hashtext('doc-chat:ingest'), hashtext($1)) AS ok",
+      [job.versionId],
+    );
+    if (!rows[0]?.ok) return "busy";
+    try {
+      return await run(deps, job);
+    } catch (error) {
+      return await handle(deps, job, error);
+    } finally {
+      await lock
+        .query("SELECT pg_advisory_unlock(hashtext('doc-chat:ingest'), hashtext($1))", [job.versionId])
+        .catch(() => {
+          healthy = false; // closing the connection releases the lock
+        });
+    }
   } catch (error) {
-    return await handle(deps, job, error);
+    healthy = false;
+    throw error;
+  } finally {
+    lock.release(!healthy);
   }
 }
+
+/** Every status move is guarded: a stale job can never pull a finished, failed or replaced version back. */
+const guarded = (
+  tx: UserTx,
+  versionId: string,
+  s: Parameters<typeof setVersionState>[2],
+): ReturnType<typeof setVersionState> => setVersionState(tx, versionId, { ...s, from: PROCESSING_STATUSES });
 
 /** Marks the version failed with a plain message and queues its file for deletion, in one transaction. */
 export async function failVersion(deps: IngestDeps, job: IngestJob, message: string): Promise<"failed" | "gone"> {
   return withUser(deps.pool, job.userId, async (tx) => {
     const version = await getVersion(tx, job.versionId);
     if (!version || !PROCESSING_STATUSES.includes(version.status)) return "gone";
-    if (!(await setVersionState(tx, job.versionId, { status: "failed", error: message }))) return "gone";
+    if (!(await guarded(tx, job.versionId, { status: "failed", error: message, stats: { resumeAt: null } })))
+      return "gone";
     await deps.enqueue(tx, "purge-files", { userId: job.userId, keys: [version.fileKey] });
     return "failed";
   });
@@ -119,7 +154,7 @@ async function handle(deps: IngestDeps, job: IngestJob, error: unknown): Promise
   if (error instanceof BudgetExhaustedError) {
     const stats = { resumeAt: error.resetAt.toISOString() };
     const ok = await withUser(deps.pool, job.userId, (tx) =>
-      setVersionState(tx, job.versionId, { status: "waiting_budget", stats }),
+      guarded(tx, job.versionId, { status: "waiting_budget", stats }),
     );
     return ok ? "paused" : "gone";
   }
@@ -140,7 +175,7 @@ async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
   const { pool, userId, versionId } = { ...deps, ...job };
   const db = <T>(fn: (tx: UserTx) => Promise<T>): Promise<T> => withUser(pool, userId, fn);
   const move = async (s: Parameters<typeof setVersionState>[2]): Promise<void> => {
-    if (!(await db((tx) => setVersionState(tx, versionId, s)))) throw new GoneError();
+    if (!(await db((tx) => guarded(tx, versionId, s)))) throw new GoneError();
   };
 
   const version = await db((tx) => getVersion(tx, versionId));
@@ -148,7 +183,7 @@ async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
   if (version.status === "ready") return "done"; // a duplicate job: nothing left to do
   if (!PROCESSING_STATUSES.includes(version.status)) return "gone"; // failed or replaced: a stale job
 
-  await move({ status: "reading", error: null });
+  await move({ status: "reading", error: null, stats: { resumeAt: null } });
   const bytes = await deps.store.get(version.fileKey);
   const kind = sniffKind(bytes.subarray(0, SNIFF_BYTES), version.fileName);
   if (!kind) throw new ValidationError(ERROR_MESSAGES.unsupported_type);
@@ -162,7 +197,13 @@ async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
   try {
     await db((tx) => activateVersion(tx, deps.enqueue, versionId));
   } catch (error) {
-    if (error instanceof StaleVersionError || error instanceof NotFoundError) return "gone";
+    if (error instanceof NotFoundError) return "gone";
+    if (error instanceof StaleVersionError) {
+      // Not expected (uploads wait for a processing version), but never leave one stuck: fail it unless it is already over.
+      const now = await db((tx) => getVersion(tx, versionId));
+      if (now && PROCESSING_STATUSES.includes(now.status)) return failVersion(deps, job, GENERIC_FAILURE);
+      return "gone";
+    }
     throw error;
   }
   return "done";
@@ -187,6 +228,7 @@ async function parse(
 
 /** A page's blocks as Markdown, which is what page_parses stores; blocks always come back through markdownToBlocks. */
 function blocksToMarkdown(blocks: Block[]): string {
+  // Table blocks never occur in a text-layer page (the PDF reader emits headings and paragraphs only); the AI page reader (Task 17) will store tables as HTML.
   return blocks
     .flatMap((b) =>
       b.type === "heading"
@@ -216,7 +258,7 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
       job.versionId,
       layer.map((p, i) => ({ pageNo: p.pageNo, pageHash: hashes[i]! })),
     );
-    if (!(await setVersionState(tx, job.versionId, { stats: { pagesTotal: layer.length, hiddenTextPages: hidden } })))
+    if (!(await guarded(tx, job.versionId, { stats: { pagesTotal: layer.length, hiddenTextPages: hidden } })))
       throw new GoneError();
   });
 
@@ -238,7 +280,7 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
     pending.clear();
     await db(async (tx) => {
       await putPageParses(tx, rows);
-      if (!(await setVersionState(tx, job.versionId, { stats: { pagesDone: done, pagesReused: reused } })))
+      if (!(await guarded(tx, job.versionId, { stats: { pagesDone: done, pagesReused: reused } })))
         throw new GoneError();
     });
   };
@@ -269,7 +311,7 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
   if (lowPages.size > 0) {
     const low = [...lowPages];
     await db(async (tx) => {
-      if (!(await setVersionState(tx, job.versionId, { stats: { lowConfidencePages: low } }))) throw new GoneError();
+      if (!(await guarded(tx, job.versionId, { stats: { lowConfidencePages: low } }))) throw new GoneError();
     });
   }
 
@@ -332,6 +374,7 @@ async function embedAndWrite(deps: IngestDeps, job: IngestJob, chunks: ChunkRow[
       batch.forEach((c, j) => embedded.set(c.hash, { ...c, embedding: vectors[j]! }));
     }
     const stats: Partial<VersionStats> = {
+      resumeAt: null,
       chunksTotal: chunks.length,
       chunksEmbedded: chunks.filter((c) => embedded.has(c.hash) && !existing.has(c.hash)).length,
       flaggedChunks: chunks.filter((c) => c.flagged).length,
@@ -355,7 +398,7 @@ async function embedAndWrite(deps: IngestDeps, job: IngestJob, chunks: ChunkRow[
             };
           }),
         );
-        if (!(await setVersionState(tx, job.versionId, { stats }))) throw new GoneError();
+        if (!(await guarded(tx, job.versionId, { stats }))) throw new GoneError();
         await writeVersionChunks(
           tx,
           job.versionId,
@@ -399,10 +442,19 @@ async function embedBatch(
   try {
     vectors = await embedder.embedDocuments(batch.map((c) => c.text));
   } catch (error) {
-    await deps.spend.settle("reading", estimate, cost.usd);
+    await settle(deps, estimate, cost.usd);
     throw error;
   }
-  await deps.spend.settle("reading", estimate, cost.usd);
+  await settle(deps, estimate, cost.usd);
   if (vectors.length !== batch.length) throw new Error("The embedder returned the wrong number of vectors.");
   return vectors;
+}
+
+/** A failed settle only leaves the reservation in place (it expires with the day's key): it must not lose vectors or mask a provider error. */
+async function settle(deps: IngestDeps, reserved: number, actual: number): Promise<void> {
+  try {
+    await deps.spend.settle("reading", reserved, actual);
+  } catch (error) {
+    deps.log?.("settle_failed", { errName: error instanceof Error ? error.name : "unknown", errCode: pgCode(error) });
+  }
 }

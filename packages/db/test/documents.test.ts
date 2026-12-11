@@ -270,6 +270,24 @@ describe("document lifecycle: listing and version state", () => {
     expect(await withUser(life.pool, u, (tx) => setVersionState(tx, versionId, {}))).toBe(true);
   });
 
+  it("setVersionState with `from` changes nothing and returns false unless the status is one of them", async () => {
+    const u = await createTestUser(life.pool);
+    const { versionId } = await withUser(life.pool, u, (tx) => createUpload(tx, life.enqueue, fileInput("Guarded")));
+    const state = () => withUser(life.pool, u, (tx) => getVersion(tx, versionId));
+    const set = (s: Parameters<typeof setVersionState>[2]) =>
+      withUser(life.pool, u, (tx) => setVersionState(tx, versionId, s));
+
+    expect(await set({ status: "reading", from: ["queued", "reading"] })).toBe(true);
+    await set({ status: "failed", error: "Unreadable." });
+    expect(await set({ status: "indexing", stats: { pagesDone: 9 }, error: null, from: ["queued", "reading"] })).toBe(
+      false,
+    );
+    expect(await state()).toMatchObject({ status: "failed", error: "Unreadable.", stats: {} });
+    expect(await set({ stats: { pagesDone: 9 }, from: ["reading"] })).toBe(false);
+    expect((await state())?.stats).toEqual({});
+    expect(await set({ status: "queued", from: ["failed"] })).toBe(true);
+  });
+
   it("usageCounts counts documents, live bytes and processing versions", async () => {
     const u = await createTestUser(life.pool);
     const counts = () => withUser(life.pool, u, (tx) => usageCounts(tx));
