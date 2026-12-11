@@ -1,0 +1,37 @@
+import { z } from "zod";
+
+const Base = z.object({
+  NODE_ENV: z.string().default("development"),
+  PORT: z.coerce.number().int().min(1).max(65535).default(4000),
+  DATABASE_URL_RUNTIME: z.string().min(1),
+  /** When set, the server applies migrations at boot (local development). Production runs them as a separate step. */
+  DATABASE_URL_MIGRATOR: z.string().min(1).optional(),
+  REDIS_URL: z.string().min(1),
+  S3_ENDPOINT: z.string().min(1),
+  S3_REGION: z.string().min(1),
+  S3_BUCKET: z.string().min(1),
+  S3_ACCESS_KEY_ID: z.string().min(1),
+  S3_SECRET_ACCESS_KEY: z.string().min(1),
+  COOKIE_SECRET: z.string().min(32),
+  APP_ORIGIN: z.string().min(1),
+  AI_PROVIDER: z.enum(["gemini", "fake"]),
+  GEMINI_API_KEY: z.string().min(1).optional(),
+  VOYAGE_API_KEY: z.string().min(1).optional(),
+});
+
+export const ApiConfigSchema = Base.superRefine((env, ctx) => {
+  if (env.AI_PROVIDER !== "gemini") return;
+  for (const key of ["GEMINI_API_KEY", "VOYAGE_API_KEY"] as const) {
+    if (!env[key]) ctx.addIssue({ code: "custom", path: [key], message: "required when AI_PROVIDER is gemini" });
+  }
+});
+export type ApiConfig = z.infer<typeof ApiConfigSchema>;
+
+/** Parses the environment. A failure names the variables at fault and never prints their values. */
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
+  const parsed = ApiConfigSchema.safeParse(env);
+  if (parsed.success) return parsed.data;
+  const names = [...new Set(parsed.error.issues.map((issue) => issue.path.join(".")))];
+  console.error(`Invalid or missing environment variables: ${names.join(", ")}`);
+  process.exit(1);
+}
