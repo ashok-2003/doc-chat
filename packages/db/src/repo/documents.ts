@@ -58,7 +58,7 @@ export async function createUpload(
   const { rows: same } = await tx.client.query<{ title: string; versionNo: number }>(
     `SELECT d.title, v.version_no AS "versionNo"
      FROM document_versions v JOIN documents d ON d.id = v.document_id
-     WHERE v.sha256 = $1 AND v.status <> 'superseded'
+     WHERE v.sha256 = $1 AND v.status NOT IN ('superseded', 'failed')
      LIMIT 1`,
     [i.sha256],
   );

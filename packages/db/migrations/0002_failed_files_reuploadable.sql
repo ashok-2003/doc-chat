@@ -1,0 +1,2 @@
+DROP INDEX "document_versions_user_sha256_live_unique";--> statement-breakpoint
+CREATE UNIQUE INDEX "document_versions_user_sha256_live_unique" ON "document_versions" USING btree ("user_id","sha256") WHERE status NOT IN ('superseded', 'failed');

@@ -105,10 +105,11 @@ export const documentVersions = pgTable(
     unique("document_versions_id_document_id_unique").on(t.id, t.documentId),
     check("document_versions_status_check", oneOf("status", versionStatuses)),
     unique("document_versions_document_version_no_unique").on(t.documentId, t.versionNo),
-    // The same file can't be uploaded twice (as a document or a version) unless the earlier copy was replaced.
+    // The same file can't be uploaded twice (as a document or a version) unless the earlier copy was replaced or
+    // failed, so a file that failed can be uploaded again.
     uniqueIndex("document_versions_user_sha256_live_unique")
       .on(t.userId, t.sha256)
-      .where(sql`status <> 'superseded'`),
+      .where(sql`status NOT IN ('superseded', 'failed')`),
   ],
 );
 

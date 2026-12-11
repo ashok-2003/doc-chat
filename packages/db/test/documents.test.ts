@@ -112,6 +112,34 @@ describe("document lifecycle: uploads", () => {
     await expect(upload(await createTestUser(life.pool), fileInput("Mine", { sha256: v2sha }))).resolves.toBeTruthy();
   });
 
+  it("a file whose only version failed can be uploaded again", async () => {
+    const u = await createTestUser(life.pool);
+    const input = fileInput("Contract");
+    const failed = await upload(u, input);
+    await setStatus(u, failed.versionId, "failed");
+
+    const again = await upload(u, { ...input, fileKey: "files/again" });
+    expect(again).toMatchObject({ versionNo: 1 });
+    expect(again.documentId).not.toBe(failed.documentId);
+    expect(await withUser(life.pool, u, (tx) => getVersion(tx, again.versionId))).toMatchObject({
+      status: "queued",
+      fileKey: "files/again",
+    });
+    // The new copy is live again, so a third upload of the same file is a duplicate of it.
+    await expect(upload(u, { ...input, fileKey: "files/third" })).rejects.toMatchObject({
+      code: "duplicate_file",
+      title: "Contract",
+      versionNo: 1,
+    });
+  });
+
+  it("failed versions do not count toward storage", async () => {
+    const u = await createTestUser(life.pool);
+    const big = await upload(u, fileInput("Big", { bytes: LIMITS.user.maxTotalBytes - 100 }));
+    await setStatus(u, big.versionId, "failed");
+    await expect(upload(u, fileInput("Next", { bytes: 1000 }))).resolves.toMatchObject({ versionNo: 1 });
+  });
+
   it("two uploads of the same file at once create one version", async () => {
     const u = await createTestUser(life.pool);
     const input = fileInput("Twice");
@@ -259,6 +287,15 @@ describe("document lifecycle: listing and version state", () => {
     // The replaced version no longer counts.
     await withUser(life.pool, u, (tx) => activateVersion(tx, life.enqueue, a2.versionId));
     expect(await counts()).toEqual({ documents: 2, bytes: 320, processing: 1 });
+  });
+
+  it("usageCounts: a failed version's document still counts, its bytes do not", async () => {
+    const u = await createTestUser(life.pool);
+    const counts = () => withUser(life.pool, u, (tx) => usageCounts(tx));
+    const a = await withUser(life.pool, u, (tx) => createUpload(tx, life.enqueue, fileInput("A", { bytes: 1000 })));
+    await withUser(life.pool, u, (tx) => createUpload(tx, life.enqueue, fileInput("B", { bytes: 20 })));
+    await withUser(life.pool, u, (tx) => setVersionState(tx, a.versionId, { status: "failed" }));
+    expect(await counts()).toEqual({ documents: 2, bytes: 20, processing: 1 });
   });
 
   it("insertAiUsage records a row for the user", async () => {
