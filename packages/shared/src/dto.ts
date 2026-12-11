@@ -68,6 +68,6 @@ export type UsageDto = z.infer<typeof UsageDtoSchema>;
 
 export const AskRequestSchema = z.object({
   question: z.string().trim().min(1).max(LIMITS.chat.maxQuestionChars),
-  documentIds: z.array(z.string().uuid()).max(10).optional(),
+  documentIds: z.array(z.uuid()).max(LIMITS.user.maxDocuments).optional(),
 });
 export type AskRequest = z.infer<typeof AskRequestSchema>;

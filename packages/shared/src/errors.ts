@@ -1,4 +1,8 @@
 import { z } from "zod";
+import { LIMITS } from "./limits.js";
+
+const MB = 1024 * 1024;
+const WORDS = ["Zero", "One", "Two", "Three", "Four", "Five"];
 
 export const ErrorCodeSchema = z.enum([
   "rate_limited",
@@ -22,11 +26,11 @@ export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
 /** Plain-language messages for a non-technical reader; the API reuses this map. */
 export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   rate_limited: "You are going a bit fast. Please wait a moment and try again.",
-  quota_documents: "You already have 10 documents. Delete one to upload another.",
-  quota_storage: "This upload would go past your 100 MB of storage.",
-  too_many_processing: "Two documents are already being processed. Please wait for one to finish.",
-  file_too_large: "This file is larger than 25 MB.",
-  too_many_pages: "This file has more than 300 pages.",
+  quota_documents: `You already have ${LIMITS.user.maxDocuments} documents. Delete one to upload another.`,
+  quota_storage: `This upload would go past your ${LIMITS.user.maxTotalBytes / MB} MB of storage.`,
+  too_many_processing: `${WORDS[LIMITS.user.maxProcessing] ?? LIMITS.user.maxProcessing} documents are already being processed. Please wait for one to finish.`,
+  file_too_large: `This file is larger than ${LIMITS.file.maxBytes / MB} MB.`,
+  too_many_pages: `This file has more than ${LIMITS.file.maxPages} pages.`,
   unsupported_type: "Only PDF, Word (.docx), .txt and .md files are supported.",
   encrypted_pdf: "This PDF is password protected. Remove the password and upload it again.",
   corrupt_file: "We could not read this file. It may be damaged.",
