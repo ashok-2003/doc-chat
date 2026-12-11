@@ -1,8 +1,11 @@
 // The database tables (spec §9). Every table carries the owning user's id; row-level security on it is in
 // migrations/*_rls.sql, with the parts drizzle-kit can't express (see that file).
+//
+// Foreign keys between user tables carry user_id: (parent_id, user_id) references the parent's (id, user_id), so a row
+// can only point at a parent of the same user. A plain key would let another user's row hang off a parent (key checks
+// bypass row-level security), be deleted along with it, and tell its writer which ids exist.
 import { sql } from "drizzle-orm";
 import {
-  type AnyPgColumn,
   bigint,
   boolean,
   check,
@@ -64,27 +67,20 @@ export const documents = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
-    // DEFERRABLE INITIALLY DEFERRED is added in rls.sql.
+    // One of this document's own versions. Its foreign key, documents_active_version_fk (active_version_id, id) →
+    // document_versions (id, document_id), ON DELETE SET NULL (active_version_id), DEFERRABLE INITIALLY DEFERRED, is
+    // in rls.sql: drizzle-kit can express none of those three.
     activeVersionId: uuid("active_version_id"),
     createdAt: createdAt(),
   },
-  (t) => [
-    foreignKey({
-      name: "documents_active_version_id_fk",
-      columns: [t.activeVersionId],
-      foreignColumns: [documentVersions.id],
-    }).onDelete("set null"),
-  ],
+  (t) => [unique("documents_id_user_id_unique").on(t.id, t.userId)],
 );
 
 export const documentVersions = pgTable(
   "document_versions",
   {
     id: uuid("id").primaryKey(),
-    // documents and document_versions point at each other, so one side needs its type spelled out.
-    documentId: uuid("document_id")
-      .notNull()
-      .references((): AnyPgColumn => documents.id, { onDelete: "cascade" }),
+    documentId: uuid("document_id").notNull(),
     userId: uuid("user_id").notNull(),
     versionNo: integer("version_no").notNull(),
     fileKey: text("file_key").notNull(),
@@ -100,6 +96,13 @@ export const documentVersions = pgTable(
     supersededAt: timestamp("superseded_at", { withTimezone: true }),
   },
   (t) => [
+    foreignKey({
+      name: "document_versions_document_fk",
+      columns: [t.documentId, t.userId],
+      foreignColumns: [documents.id, documents.userId],
+    }).onDelete("cascade"),
+    unique("document_versions_id_user_id_unique").on(t.id, t.userId),
+    unique("document_versions_id_document_id_unique").on(t.id, t.documentId),
     check("document_versions_status_check", oneOf("status", versionStatuses)),
     unique("document_versions_document_version_no_unique").on(t.documentId, t.versionNo),
     // The same file can't be uploaded twice (as a document or a version) unless the earlier copy was replaced.
@@ -113,14 +116,19 @@ export const documentVersions = pgTable(
 export const versionPages = pgTable(
   "version_pages",
   {
-    versionId: uuid("version_id")
-      .notNull()
-      .references(() => documentVersions.id, { onDelete: "cascade" }),
+    versionId: uuid("version_id").notNull(),
     userId: uuid("user_id").notNull(),
     pageNo: integer("page_no").notNull(),
     pageHash: text("page_hash").notNull(),
   },
-  (t) => [primaryKey({ columns: [t.versionId, t.pageNo] })],
+  (t) => [
+    primaryKey({ columns: [t.versionId, t.pageNo] }),
+    foreignKey({
+      name: "version_pages_version_fk",
+      columns: [t.versionId, t.userId],
+      foreignColumns: [documentVersions.id, documentVersions.userId],
+    }).onDelete("cascade"),
+  ],
 );
 
 /** The page cache: one page's text, read once per user, page hash and parser version. */
@@ -173,9 +181,7 @@ export const chunkContents = pgTable(
 export const versionChunks = pgTable(
   "version_chunks",
   {
-    versionId: uuid("version_id")
-      .notNull()
-      .references(() => documentVersions.id, { onDelete: "cascade" }),
+    versionId: uuid("version_id").notNull(),
     userId: uuid("user_id").notNull(),
     ordinal: integer("ordinal").notNull(),
     contentHash: text("content_hash").notNull(),
@@ -189,50 +195,76 @@ export const versionChunks = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.versionId, t.ordinal] }),
+    foreignKey({
+      name: "version_chunks_version_fk",
+      columns: [t.versionId, t.userId],
+      foreignColumns: [documentVersions.id, documentVersions.userId],
+    }).onDelete("cascade"),
     index("version_chunks_user_content_hash_idx").on(t.userId, t.contentHash),
   ],
 );
 
-export const conversations = pgTable("conversations", {
-  id: uuid("id").primaryKey(),
-  userId: uuid("user_id").notNull(),
-  title: text("title").notNull(),
-  createdAt: createdAt(),
-});
+export const conversations = pgTable(
+  "conversations",
+  {
+    id: uuid("id").primaryKey(),
+    userId: uuid("user_id").notNull(),
+    title: text("title").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [unique("conversations_id_user_id_unique").on(t.id, t.userId)],
+);
 
 export const messages = pgTable(
   "messages",
   {
     id: uuid("id").primaryKey(),
-    conversationId: uuid("conversation_id")
-      .notNull()
-      .references(() => conversations.id, { onDelete: "cascade" }),
+    conversationId: uuid("conversation_id").notNull(),
     userId: uuid("user_id").notNull(),
     role: text("role", { enum: ["user", "assistant"] }).notNull(),
     content: text("content"),
     status: text("status").notNull(),
     createdAt: createdAt(),
   },
-  () => [check("messages_role_check", oneOf("role", ["user", "assistant"]))],
+  (t) => [
+    foreignKey({
+      name: "messages_conversation_fk",
+      columns: [t.conversationId, t.userId],
+      foreignColumns: [conversations.id, conversations.userId],
+    }).onDelete("cascade"),
+    unique("messages_id_user_id_unique").on(t.id, t.userId),
+    check("messages_role_check", oneOf("role", ["user", "assistant"])),
+  ],
 );
 
-export const citations = pgTable("citations", {
-  id: uuid("id").primaryKey(),
-  messageId: uuid("message_id")
-    .notNull()
-    .references(() => messages.id, { onDelete: "cascade" }),
-  userId: uuid("user_id").notNull(),
-  n: integer("n").notNull(),
-  documentId: uuid("document_id")
-    .notNull()
-    .references(() => documents.id, { onDelete: "cascade" }),
-  versionId: uuid("version_id").notNull(),
-  contentHash: text("content_hash").notNull(),
-  quote: text("quote").notNull(),
-  pageStart: integer("page_start"),
-  pageEnd: integer("page_end"),
-  headingPath: text("heading_path").array().notNull(),
-});
+export const citations = pgTable(
+  "citations",
+  {
+    id: uuid("id").primaryKey(),
+    messageId: uuid("message_id").notNull(),
+    userId: uuid("user_id").notNull(),
+    n: integer("n").notNull(),
+    documentId: uuid("document_id").notNull(),
+    versionId: uuid("version_id").notNull(),
+    contentHash: text("content_hash").notNull(),
+    quote: text("quote").notNull(),
+    pageStart: integer("page_start"),
+    pageEnd: integer("page_end"),
+    headingPath: text("heading_path").array().notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "citations_message_fk",
+      columns: [t.messageId, t.userId],
+      foreignColumns: [messages.id, messages.userId],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "citations_document_fk",
+      columns: [t.documentId, t.userId],
+      foreignColumns: [documents.id, documents.userId],
+    }).onDelete("cascade"),
+  ],
+);
 
 export const aiUsage = pgTable("ai_usage", {
   id: uuid("id").primaryKey().defaultRandom(),

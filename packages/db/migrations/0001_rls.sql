@@ -78,6 +78,10 @@ CREATE POLICY user_isolation ON "ai_usage"
   WITH CHECK (user_id = current_setting('app.user_id', true)::uuid);--> statement-breakpoint
 
 
--- A document and its first version are inserted in one transaction, each naming the other, so the check on
--- active_version_id waits for COMMIT.
-ALTER TABLE "documents" ALTER CONSTRAINT "documents_active_version_id_fk" DEFERRABLE INITIALLY DEFERRED;
+-- A document's active version is one of its own versions: (active_version_id, id) must match a version's
+-- (id, document_id), so it also belongs to the same user. Deleting that version clears active_version_id only (the
+-- column list; plain SET NULL would also null the document's id). A document and its first version are inserted in
+-- one transaction, each naming the other, so the check waits for COMMIT.
+ALTER TABLE "documents" ADD CONSTRAINT "documents_active_version_fk"
+  FOREIGN KEY ("active_version_id", "id") REFERENCES "document_versions" ("id", "document_id")
+  ON DELETE SET NULL ("active_version_id") DEFERRABLE INITIALLY DEFERRED;

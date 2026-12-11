@@ -44,7 +44,8 @@ CREATE TABLE "conversations" (
 	"id" uuid PRIMARY KEY NOT NULL,
 	"user_id" uuid NOT NULL,
 	"title" text NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "conversations_id_user_id_unique" UNIQUE("id","user_id")
 );
 --> statement-breakpoint
 CREATE TABLE "document_versions" (
@@ -63,6 +64,8 @@ CREATE TABLE "document_versions" (
 	"stats" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"superseded_at" timestamp with time zone,
+	CONSTRAINT "document_versions_id_user_id_unique" UNIQUE("id","user_id"),
+	CONSTRAINT "document_versions_id_document_id_unique" UNIQUE("id","document_id"),
 	CONSTRAINT "document_versions_document_version_no_unique" UNIQUE("document_id","version_no"),
 	CONSTRAINT "document_versions_status_check" CHECK (status IN ('queued', 'reading', 'indexing', 'ready', 'failed', 'waiting_budget', 'needs_decision', 'superseded'))
 );
@@ -72,7 +75,8 @@ CREATE TABLE "documents" (
 	"user_id" uuid NOT NULL,
 	"title" text NOT NULL,
 	"active_version_id" uuid,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "documents_id_user_id_unique" UNIQUE("id","user_id")
 );
 --> statement-breakpoint
 CREATE TABLE "messages" (
@@ -83,6 +87,7 @@ CREATE TABLE "messages" (
 	"content" text,
 	"status" text NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "messages_id_user_id_unique" UNIQUE("id","user_id"),
 	CONSTRAINT "messages_role_check" CHECK (role IN ('user', 'assistant'))
 );
 --> statement-breakpoint
@@ -130,15 +135,14 @@ CREATE TABLE "version_pages" (
 	CONSTRAINT "version_pages_version_id_page_no_pk" PRIMARY KEY("version_id","page_no")
 );
 --> statement-breakpoint
-ALTER TABLE "citations" ADD CONSTRAINT "citations_message_id_messages_id_fk" FOREIGN KEY ("message_id") REFERENCES "public"."messages"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "citations" ADD CONSTRAINT "citations_document_id_documents_id_fk" FOREIGN KEY ("document_id") REFERENCES "public"."documents"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "document_versions" ADD CONSTRAINT "document_versions_document_id_documents_id_fk" FOREIGN KEY ("document_id") REFERENCES "public"."documents"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "citations" ADD CONSTRAINT "citations_message_fk" FOREIGN KEY ("message_id","user_id") REFERENCES "public"."messages"("id","user_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "citations" ADD CONSTRAINT "citations_document_fk" FOREIGN KEY ("document_id","user_id") REFERENCES "public"."documents"("id","user_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "document_versions" ADD CONSTRAINT "document_versions_document_fk" FOREIGN KEY ("document_id","user_id") REFERENCES "public"."documents"("id","user_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "documents" ADD CONSTRAINT "documents_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "documents" ADD CONSTRAINT "documents_active_version_id_fk" FOREIGN KEY ("active_version_id") REFERENCES "public"."document_versions"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "messages" ADD CONSTRAINT "messages_conversation_id_conversations_id_fk" FOREIGN KEY ("conversation_id") REFERENCES "public"."conversations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "messages" ADD CONSTRAINT "messages_conversation_fk" FOREIGN KEY ("conversation_id","user_id") REFERENCES "public"."conversations"("id","user_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "users_corpus" ADD CONSTRAINT "users_corpus_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "version_chunks" ADD CONSTRAINT "version_chunks_version_id_document_versions_id_fk" FOREIGN KEY ("version_id") REFERENCES "public"."document_versions"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "version_pages" ADD CONSTRAINT "version_pages_version_id_document_versions_id_fk" FOREIGN KEY ("version_id") REFERENCES "public"."document_versions"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "version_chunks" ADD CONSTRAINT "version_chunks_version_fk" FOREIGN KEY ("version_id","user_id") REFERENCES "public"."document_versions"("id","user_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "version_pages" ADD CONSTRAINT "version_pages_version_fk" FOREIGN KEY ("version_id","user_id") REFERENCES "public"."document_versions"("id","user_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "chunk_contents_tsv_idx" ON "chunk_contents" USING gin ("tsv");--> statement-breakpoint
 CREATE UNIQUE INDEX "document_versions_user_sha256_live_unique" ON "document_versions" USING btree ("user_id","sha256") WHERE status <> 'superseded';--> statement-breakpoint
 CREATE INDEX "version_chunks_user_content_hash_idx" ON "version_chunks" USING btree ("user_id","content_hash");

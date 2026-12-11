@@ -122,6 +122,42 @@ describe("schema", () => {
       );
     });
 
+    it("a document's active version must be one of its own versions", async () => {
+      const first = randomUUID();
+      const second = randomUUID();
+      let firstVersion = "";
+      await withUser(runtime, userId, async (tx) => {
+        await insertDocument(tx, first, null);
+        await insertDocument(tx, second, null);
+        const [version] = await insertVersion(tx, first, 1, "3".repeat(64));
+        firstVersion = version!.id;
+      });
+      await expect(
+        withUser(runtime, userId, (tx) =>
+          tx.client.query("UPDATE documents SET active_version_id = $1 WHERE id = $2", [firstVersion, second]),
+        ),
+      ).rejects.toMatchObject({ code: "23503", constraint: "documents_active_version_fk" });
+    });
+
+    it("deleting a document's active version clears active_version_id and keeps the document", async () => {
+      const documentId = randomUUID();
+      await withUser(runtime, userId, async (tx) => {
+        await insertDocument(tx, documentId, null);
+        const [version] = await insertVersion(tx, documentId, 1, "4".repeat(64));
+        await tx.client.query("UPDATE documents SET active_version_id = $1 WHERE id = $2", [version!.id, documentId]);
+      });
+      const active = await withUser(runtime, userId, async (tx) => {
+        await tx.client.query("DELETE FROM document_versions WHERE document_id = $1", [documentId]);
+        return (
+          await tx.client.query<{ active: string | null }>(
+            "SELECT active_version_id AS active FROM documents WHERE id = $1",
+            [documentId],
+          )
+        ).rows;
+      });
+      expect(active).toEqual([{ active: null }]);
+    });
+
     it("a file's sha256 is unique per user among versions that are not superseded", async () => {
       const sha256 = "2".repeat(64);
       const documentId = randomUUID();

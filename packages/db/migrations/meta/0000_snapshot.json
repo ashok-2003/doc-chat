@@ -1,5 +1,5 @@
 {
-  "id": "6ce7c60b-6640-4b34-ba06-0185d6df4560",
+  "id": "d645a2f8-5385-4cf3-8461-718981351134",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -258,28 +258,32 @@
       },
       "indexes": {},
       "foreignKeys": {
-        "citations_message_id_messages_id_fk": {
-          "name": "citations_message_id_messages_id_fk",
+        "citations_message_fk": {
+          "name": "citations_message_fk",
           "tableFrom": "citations",
           "tableTo": "messages",
           "columnsFrom": [
-            "message_id"
+            "message_id",
+            "user_id"
           ],
           "columnsTo": [
-            "id"
+            "id",
+            "user_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
-        "citations_document_id_documents_id_fk": {
-          "name": "citations_document_id_documents_id_fk",
+        "citations_document_fk": {
+          "name": "citations_document_fk",
           "tableFrom": "citations",
           "tableTo": "documents",
           "columnsFrom": [
-            "document_id"
+            "document_id",
+            "user_id"
           ],
           "columnsTo": [
-            "id"
+            "id",
+            "user_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -324,7 +328,16 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "conversations_id_user_id_unique": {
+          "name": "conversations_id_user_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "user_id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -451,15 +464,17 @@
         }
       },
       "foreignKeys": {
-        "document_versions_document_id_documents_id_fk": {
-          "name": "document_versions_document_id_documents_id_fk",
+        "document_versions_document_fk": {
+          "name": "document_versions_document_fk",
           "tableFrom": "document_versions",
           "tableTo": "documents",
           "columnsFrom": [
-            "document_id"
+            "document_id",
+            "user_id"
           ],
           "columnsTo": [
-            "id"
+            "id",
+            "user_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -467,6 +482,22 @@
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
+        "document_versions_id_user_id_unique": {
+          "name": "document_versions_id_user_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "user_id"
+          ]
+        },
+        "document_versions_id_document_id_unique": {
+          "name": "document_versions_id_document_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "document_id"
+          ]
+        },
         "document_versions_document_version_no_unique": {
           "name": "document_versions_document_version_no_unique",
           "nullsNotDistinct": false,
@@ -535,23 +566,19 @@
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
-        },
-        "documents_active_version_id_fk": {
-          "name": "documents_active_version_id_fk",
-          "tableFrom": "documents",
-          "tableTo": "document_versions",
-          "columnsFrom": [
-            "active_version_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "documents_id_user_id_unique": {
+          "name": "documents_id_user_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "user_id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -606,22 +633,33 @@
       },
       "indexes": {},
       "foreignKeys": {
-        "messages_conversation_id_conversations_id_fk": {
-          "name": "messages_conversation_id_conversations_id_fk",
+        "messages_conversation_fk": {
+          "name": "messages_conversation_fk",
           "tableFrom": "messages",
           "tableTo": "conversations",
           "columnsFrom": [
-            "conversation_id"
+            "conversation_id",
+            "user_id"
           ],
           "columnsTo": [
-            "id"
+            "id",
+            "user_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "messages_id_user_id_unique": {
+          "name": "messages_id_user_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "id",
+            "user_id"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {
         "messages_role_check": {
@@ -856,15 +894,17 @@
         }
       },
       "foreignKeys": {
-        "version_chunks_version_id_document_versions_id_fk": {
-          "name": "version_chunks_version_id_document_versions_id_fk",
+        "version_chunks_version_fk": {
+          "name": "version_chunks_version_fk",
           "tableFrom": "version_chunks",
           "tableTo": "document_versions",
           "columnsFrom": [
-            "version_id"
+            "version_id",
+            "user_id"
           ],
           "columnsTo": [
-            "id"
+            "id",
+            "user_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"
@@ -915,15 +955,17 @@
       },
       "indexes": {},
       "foreignKeys": {
-        "version_pages_version_id_document_versions_id_fk": {
-          "name": "version_pages_version_id_document_versions_id_fk",
+        "version_pages_version_fk": {
+          "name": "version_pages_version_fk",
           "tableFrom": "version_pages",
           "tableTo": "document_versions",
           "columnsFrom": [
-            "version_id"
+            "version_id",
+            "user_id"
           ],
           "columnsTo": [
-            "id"
+            "id",
+            "user_id"
           ],
           "onDelete": "cascade",
           "onUpdate": "no action"

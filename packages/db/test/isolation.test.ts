@@ -4,10 +4,18 @@ import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { PgBoss } from "pg-boss";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
-import { createEnqueue, createPool, ensureUser, schema, withUser, type UserTx } from "../src/index.js";
+import {
+  createEnqueue,
+  createPool,
+  ensureUser,
+  schema,
+  TransactionAbortedError,
+  withUser,
+  type UserTx,
+} from "../src/index.js";
 import { createTestUser } from "../src/testing.js";
 import { databaseError } from "./database-error.js";
-import { fixtures, newParents } from "./fixtures.js";
+import { crossUserProbes, fixtures, newParents } from "./fixtures.js";
 
 const tables = Object.keys(fixtures);
 const quote = (name: string): string => `"${name.replaceAll('"', '""')}"`;
@@ -18,6 +26,19 @@ async function publicTables(migrator: pg.Pool): Promise<string[]> {
     "SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public' ORDER BY 1",
   );
   return rows.map((row) => row.name);
+}
+
+/** Foreign keys between public tables: name, the table they point at, and their own columns in key order. */
+async function foreignKeys(migrator: pg.Pool): Promise<{ name: string; parent: string; columns: string[] }[]> {
+  const { rows } = await migrator.query<{ name: string; parent: string; columns: string[] }>(
+    `SELECT c.conname AS name, c.confrelid::regclass::text AS parent,
+            ARRAY(SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY AS k(attnum, i)
+                  JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum ORDER BY k.i) AS columns
+     FROM pg_constraint c
+     WHERE c.contype = 'f' AND c.connamespace = 'public'::regnamespace
+     ORDER BY 1`,
+  );
+  return rows;
 }
 
 async function rlsState(
@@ -81,9 +102,43 @@ describe("user isolation", () => {
       expect(await count(tx, t)).toBe(0);
       expect(await updateAll(tx, t)).toBe(0);
       expect(await deleteAll(tx, t)).toBe(0);
-      await expect(insertAs(tx, t, userA)).rejects.toThrow(/row-level security/);
     });
+    await expect(withUser(runtime, userB, (tx) => insertAs(tx, t, userA))).rejects.toThrow(/row-level security/);
     await withUser(runtime, userA, async (tx) => expect(await count(tx, t)).toBe(1));
+  });
+
+  it("every foreign key between user tables has a cross-user probe; keys to users are the owner column", async () => {
+    const keys = await foreignKeys(migrator);
+    expect(keys.filter((key) => key.parent === "users").map((key) => key.columns)).toEqual(
+      keys.filter((key) => key.parent === "users").map(() => ["user_id"]),
+    );
+    expect(new Set(keys.filter((key) => key.parent !== "users").map((key) => key.name))).toEqual(
+      new Set(Object.keys(crossUserProbes)),
+    );
+  });
+
+  it.each(Object.keys(crossUserProbes))("user B cannot point a row at user A's parent through %s", async (fk) => {
+    const attempt = withUser(runtime, userB, async (tx) => {
+      // B's own complete set of rows, so every reference but the probed one is valid. Rolled back below.
+      const own = newParents();
+      for (const table of tables) await fixtures[table]!(tx, userB, own);
+      await tx.client.query("SET CONSTRAINTS ALL IMMEDIATE");
+      await crossUserProbes[fk]!(tx, own, parents);
+      throw new Error(`${fk} accepted a row pointing at another user's parent`);
+    });
+    await expect(databaseError(attempt)).rejects.toMatchObject({ code: "23503", constraint: fk });
+  });
+
+  it("withUser rejects when fn swallowed a database error, and nothing it wrote is kept", async () => {
+    const id = await createTestUser(runtime);
+    const conversationId = randomUUID();
+    await expect(
+      withUser(runtime, id, async (tx) => {
+        await tx.db.insert(schema.conversations).values({ id: conversationId, userId: id, title: "Lost" });
+        await tx.client.query("SELECT 1 / 0").catch(() => undefined);
+      }),
+    ).rejects.toBeInstanceOf(TransactionAbortedError);
+    await withUser(runtime, id, async (tx) => expect(await count(tx, "conversations")).toBe(0));
   });
 
   it("no user id set means no rows", async () => {

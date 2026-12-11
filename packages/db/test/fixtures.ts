@@ -1,6 +1,7 @@
-// One isolation fixture per public table. isolation.test.ts inserts user A's rows with these, in this order (parents
-// first, in one transaction), runs its checks on every table, and fails if a public table has no fixture here: add one
-// whenever you add a table.
+// One isolation fixture per public table, and one cross-user probe per foreign key between user tables.
+// isolation.test.ts inserts user A's rows with the fixtures, in this order (parents first, in one transaction), runs its
+// checks on every table and every foreign key, and fails if a public table has no fixture or a foreign key no probe
+// here: add them whenever you add a table or a foreign key.
 import { randomUUID } from "node:crypto";
 import { schema, type UserTx } from "../src/index.js";
 
@@ -112,3 +113,67 @@ export const fixtures: Record<string, TableFixture> = {
       costUsd: 0.000001,
     }),
 };
+
+/**
+ * For each foreign key between user tables (by constraint name), a row of the current user that points through that
+ * key at `other`'s parent row and at the current user's own parents (`own`) everywhere else. Each one must be
+ * rejected: a user can't attach rows to, block, or detect another user's rows. Values that are unique per table
+ * (ids, version 2, page 2, ordinal 1, the sha256) differ from both users' fixture rows, so only the foreign key can
+ * refuse the row.
+ */
+export const crossUserProbes: Record<string, (tx: UserTx, own: Parents, other: Parents) => Promise<unknown>> = {
+  documents_active_version_fk: (tx, _own, other) =>
+    tx.db
+      .insert(schema.documents)
+      .values({ id: randomUUID(), userId: tx.userId, title: "Probe", activeVersionId: other.versionId }),
+  document_versions_document_fk: (tx, _own, other) =>
+    tx.db.insert(schema.documentVersions).values({
+      id: randomUUID(),
+      documentId: other.documentId,
+      userId: tx.userId,
+      versionNo: 2,
+      fileKey: "probe",
+      fileName: "probe.pdf",
+      sha256: "f".repeat(64),
+      mime: "application/pdf",
+      bytes: 1,
+      status: "queued",
+    }),
+  version_pages_version_fk: (tx, _own, other) =>
+    tx.db
+      .insert(schema.versionPages)
+      .values({ versionId: other.versionId, userId: tx.userId, pageNo: 2, pageHash: "probe" }),
+  version_chunks_version_fk: (tx, _own, other) =>
+    tx.db.insert(schema.versionChunks).values({
+      versionId: other.versionId,
+      userId: tx.userId,
+      ordinal: 1,
+      contentHash: "probe",
+      confidence: "high",
+    }),
+  messages_conversation_fk: (tx, _own, other) =>
+    tx.db.insert(schema.messages).values({
+      id: randomUUID(),
+      conversationId: other.conversationId,
+      userId: tx.userId,
+      role: "user",
+      content: "Probe",
+      status: "complete",
+    }),
+  citations_message_fk: (tx, own, other) =>
+    tx.db.insert(schema.citations).values(citation(tx, other.messageId, own.documentId)),
+  citations_document_fk: (tx, own, other) =>
+    tx.db.insert(schema.citations).values(citation(tx, own.messageId, other.documentId)),
+};
+
+const citation = (tx: UserTx, messageId: string, documentId: string) => ({
+  id: randomUUID(),
+  messageId,
+  userId: tx.userId,
+  n: 2,
+  documentId,
+  versionId: randomUUID(),
+  contentHash: "probe",
+  quote: "Probe",
+  headingPath: [],
+});
