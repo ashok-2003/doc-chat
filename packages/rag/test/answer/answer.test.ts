@@ -62,6 +62,27 @@ describe("verifyClaim", () => {
     const v = verifyClaim(claim("Refund in 30 days.", "refunded within 30 days of checkout"), u);
     expect(v?.citations[0]?.chunk.ordinal).toBe(0);
   });
+  describe("quotes that cut a number", () => {
+    const src = unitOf("The late fee of ₹500 applies after 30 days.");
+    it("rejects a quote ending inside a number", () => {
+      expect(verifyClaim(claim("Late fee is ₹5.", "The late fee of ₹5"), src)).toBeNull();
+      expect(verifyClaim(claim("after 3 days", "applies after 3"), src)).toBeNull();
+      expect(verifyClaim(claim("Rate 1", "Rate is 1"), unitOf("Rate is 1.5 percent"))).toBeNull();
+    });
+    it("rejects a quote starting inside a number", () => {
+      expect(verifyClaim(claim("Fee is 00 rupees.", "00 applies after"), src)).toBeNull();
+      expect(verifyClaim(claim("Rate 5", "5 percent today"), unitOf("Rate is 1.5 percent today"))).toBeNull();
+    });
+    it("still accepts exact-number quotes", () => {
+      expect(verifyClaim(claim("Late fee is ₹500.", "The late fee of ₹500"), src)).not.toBeNull();
+      expect(verifyClaim(claim("After 30 days.", "after 30 days"), src)).not.toBeNull();
+      expect(verifyClaim(claim("Rate 1.5", "Rate is 1.5 percent"), unitOf("Rate is 1.5 percent"))).not.toBeNull();
+    });
+    it("accepts a quote ending in a word right before a number", () =>
+      expect(verifyClaim(claim("Fees apply.", "The late fee of"), src)).not.toBeNull());
+    it("finds a later occurrence when the first one cuts a number", () =>
+      expect(verifyClaim(claim("Fee 5.", "fee is 5"), unitOf("The fee is 50. Also the fee is 5 rupees."))).not.toBeNull());
+  });
   it("needs only one citation when the claim has no numbers", () =>
     expect(verifyClaim(claim("Fees apply.", "The late fee of ₹500 applies."), units)).not.toBeNull());
   it("drops a claim with no citations", () => expect(verifyClaim({ text: "x", citations: [] }, units)).toBeNull());
