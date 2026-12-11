@@ -1,0 +1,18 @@
+packages:
+  - "apps/*"
+  - "packages/*"
+  - "evals"
+
+# One version of each shared tool across the repo. Packages refer to these as "catalog:".
+catalog:
+  typescript: 6.0.3
+  "@types/node": 24.19.5
+  vitest: 5.1.2
+  eslint: 10.16.0
+  zod: 4.6.7
+  react: 19.3.1
+  react-dom: 19.3.1
+
+# pnpm 12 refuses to run install scripts unless approved here.
+# Add a package here (name: true) only when it needs its install script; none do yet.
+allowBuilds: {}

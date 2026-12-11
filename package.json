@@ -1,0 +1,28 @@
+{
+  "name": "doc-chat",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "turbo run build",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "services:up": "docker compose up -d --wait postgres redis minio && docker compose run --rm minio-bucket",
+    "services:down": "docker compose down"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "eslint": "catalog:",
+    "prettier": "3.10.2",
+    "turbo": "2.11.14",
+    "typescript": "catalog:",
+    "typescript-eslint": "8.75.0"
+  }
+}
