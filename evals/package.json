@@ -9,9 +9,16 @@
     "lint": "eslint .",
     "test": "vitest run"
   },
+  "dependencies": {
+    "@doc-chat/shared": "workspace:*",
+    "zod": "catalog:"
+  },
   "devDependencies": {
     "@types/node": "catalog:",
+    "docx": "9.16.2",
+    "mammoth": "1.13.1",
     "typescript": "catalog:",
+    "unpdf": "3.0.0",
     "vitest": "catalog:"
   }
 }
