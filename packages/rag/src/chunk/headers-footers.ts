@@ -13,28 +13,19 @@ function edgeIndexes(lines: string[]): number[] {
   return [...new Set([...nonBlank.slice(0, EDGE_LINES), ...nonBlank.slice(-EDGE_LINES)])];
 }
 
+/** Drops only whole blocks or whole lines of a block that equal a removed edge line of this page. */
 function stripFromBlocks(blocks: Block[], removed: string[]): Block[] {
+  const drop = new Set(removed);
   const out: Block[] = [];
   for (const b of blocks) {
     if (b.type === "table") {
       out.push(b);
       continue;
     }
-    let text = collapse(b.text);
-    let changed = true;
-    while (changed && text) {
-      changed = false;
-      for (const line of removed) {
-        if (text === line) text = "";
-        else if (text.startsWith(`${line} `)) text = text.slice(line.length).trim();
-        else if (text.endsWith(` ${line}`)) text = text.slice(0, -line.length).trim();
-        else continue;
-        changed = true;
-      }
-    }
-    if (!text) continue;
-    // keep the original text (with its line breaks) unless something was trimmed
-    out.push(text === collapse(b.text) ? b : { ...b, text });
+    const lines = b.text.split("\n");
+    const kept = lines.filter((l) => !drop.has(collapse(l)));
+    if (kept.length === lines.length) out.push(b);
+    else if (kept.join("").trim()) out.push({ ...b, text: kept.join("\n").trim() });
   }
   return out;
 }

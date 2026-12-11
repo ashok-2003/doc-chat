@@ -2,7 +2,8 @@ import { countTokens as encodeCount } from "gpt-tokenizer/encoding/o200k_base";
 
 /** Estimate of model tokens (o200k_base). */
 export function countTokens(s: string): number {
-  return s.length === 0 ? 0 : encodeCount(s);
+  // special-token look-alikes in a document ("<|endoftext|>") are plain text, not an error
+  return s.length === 0 ? 0 : encodeCount(s, { disallowedSpecial: new Set() });
 }
 
 /** Text longer than this many characters per allowed token is assumed not to fit, without tokenizing it. */

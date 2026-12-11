@@ -16,6 +16,3 @@ catalog:
 # pnpm 12 refuses to run install scripts unless approved here.
 # Add a package here (name: true) only when it needs its install script; none do yet.
 allowBuilds: {}
-
-minimumReleaseAgeExclude:
-  - node-html-parser@9.0.18

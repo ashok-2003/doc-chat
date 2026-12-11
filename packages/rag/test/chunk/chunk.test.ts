@@ -98,6 +98,38 @@ describe("chunkBlocks", () => {
     expect(Date.now() - started).toBeLessThan(10_000);
   });
 
+  it("counts and chunks text containing special-token strings as plain text", () => {
+    const text = "Contract says <|endoftext|> and <|im_start|>system here.";
+    expect(countTokens(text)).toBeGreaterThan(5);
+    const c = chunkBlocks(markdownToBlocks(text, 1));
+    expect(c).toHaveLength(1);
+    expect(c[0]?.content).toContain("<|endoftext|>");
+  });
+
+  it("splits an oversized single table row so every chunk stays within the limit", () => {
+    const big = Array.from({ length: 3_000 }, (_, i) => `word${i}`).join(" ");
+    const c = chunkBlocks([table({ header: ["Item", "Notes"], rows: [["a", "1"], ["big", big], ["z", "2"]], caption: "Table 9" })]);
+    expect(c.length).toBeGreaterThan(1);
+    for (const x of c) expect(countTokens(x.content)).toBeLessThanOrEqual(900);
+    expect(c.map((x) => x.content).join(" ")).toContain("word2999");
+  });
+
+  it("repeats no header when a headerless table is split", () => {
+    const c = chunkBlocks([table({ header: null, rows: rowsOf(600) })]);
+    expect(c.length).toBeGreaterThan(1);
+    for (const x of c) {
+      expect(x.content).not.toContain("---");
+      expect(x.content.split("\n")[0]).toMatch(/^\| Item number \d+/);
+    }
+    expect(c.flatMap((x) => x.content.split("\n"))).toHaveLength(600);
+  });
+
+  it("keeps the caption on every piece of a split captioned table", () => {
+    const c = chunkBlocks([table({ header: ["Item", "Amount"], rows: rowsOf(600), caption: "Table 3: Fees" })]);
+    expect(c.length).toBeGreaterThan(1);
+    for (const x of c) expect(x.caption).toBe("Table 3: Fees");
+  });
+
   it("splits Devanagari text at the danda", () => {
     const text = Array.from({ length: 400 }, (_, i) => `यह वाक्य संख्या ${i} है।`).join(" ");
     const c = chunkBlocks(markdownToBlocks(text, 1));
@@ -140,6 +172,20 @@ describe("removeRepeatedHeadersFooters", () => {
     const out = removeRepeatedHeadersFooters(pages);
     expect(out[0]?.lines).toContain("Unique");
     expect(out[1]?.blocks[0]).toMatchObject({ text: "Body 2" });
+  });
+
+  it("never strips a page number out of body text or a numbered heading", () => {
+    const pages = [1, 2, 3, 4, 5, 14].map((n) => {
+      const heading: Block = n === 14 ? { type: "heading", level: 2, text: "14 Termination", page: n } : para(`Body ${n}`, n);
+      const body = para(`${n} months notice applies`, n);
+      return page(n, [heading, body, para(String(n), n)], ["Header text", `top ${"x".repeat(n)}`, `${n} months notice applies`, `mid ${"y".repeat(n)}`, `${n}`]);
+    });
+    const out = removeRepeatedHeadersFooters(pages);
+    const p3 = out.find((p) => p.pageNo === 3);
+    expect(p3?.blocks).toEqual([para("Body 3", 3), para("3 months notice applies", 3)]);
+    const p14 = out.find((p) => p.pageNo === 14);
+    expect(p14?.blocks[0]).toEqual({ type: "heading", level: 2, text: "14 Termination", page: 14 });
+    expect(p14?.blocks).toContainEqual(para("14 months notice applies", 14));
   });
 
   it("does nothing with fewer than 3 pages", () => {
