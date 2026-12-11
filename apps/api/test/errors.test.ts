@@ -87,9 +87,10 @@ describe("app", () => {
   });
 
   it("lets writes through with the right Origin or none; reads ignore Origin", async () => {
-    const own = await request(app).post("/api/conversations").set("Origin", APP_ORIGIN);
+    // Paths that exist nowhere: the origin check let the write through when it reaches the 404 handler.
+    const own = await request(app).post("/api/nope").set("Origin", APP_ORIGIN);
     expect(own.status).toBe(404);
-    const none = await request(app).delete("/api/conversations/x");
+    const none = await request(app).delete("/api/nope/x");
     expect(none.status).toBe(404);
     const read = await request(app).get("/api/health").set("Origin", "https://evil.example");
     expect(read.status).toBe(200);

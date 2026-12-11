@@ -251,6 +251,9 @@ importers:
       '@doc-chat/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@doc-chat/rag':
+        specifier: workspace:*
+        version: link:../../packages/rag
       '@doc-chat/shared':
         specifier: workspace:*
         version: link:../../packages/shared
