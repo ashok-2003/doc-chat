@@ -3,6 +3,7 @@ import { createSpendGuard, createFakeProviders } from "@doc-chat/ai";
 import { Redis } from "ioredis";
 import { inject } from "vitest";
 import { createApp } from "../src/app.js";
+import type { AppDeps } from "../src/deps.js";
 import type { ApiConfig } from "../src/config.js";
 import { createMemoryStore } from "../src/object-store.js";
 
@@ -25,7 +26,7 @@ export const testConfig = (over: Partial<ApiConfig> = {}): ApiConfig => ({
 });
 
 /** The app on the test database and Redis, with the memory store and fake AI. Call close() in afterAll. */
-export function buildTestApp(over: Partial<ApiConfig> = {}) {
+export function buildTestApp(over: Partial<ApiConfig> = {}, deps: Partial<AppDeps> = {}) {
   const pool = createPool(inject("runtimeUrl"), 5);
   const redis = new Redis(inject("redisUrl"));
   const app = createApp({
@@ -36,6 +37,7 @@ export function buildTestApp(over: Partial<ApiConfig> = {}) {
     ai: (onUsage) => createFakeProviders({ onUsage }),
     spend: createSpendGuard(redis),
     config: testConfig(over),
+    ...deps,
   });
   return {
     app,

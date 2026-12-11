@@ -6,6 +6,7 @@ import type { AppDeps } from "./deps.js";
 import { errorHandler } from "./errors.js";
 import { requireUser as createRequireUser } from "./identity.js";
 import { originCheck } from "./origin-check.js";
+import { documentsRouter } from "./routes/documents.js";
 import { healthRouter } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 
@@ -23,6 +24,8 @@ export function createApp(deps: AppDeps, log = pino({ level: process.env.LOG_LEV
   // Later tasks mount their routers the same way: app.use("/api/documents", requireUser, documentsRouter).
   const requireUser = createRequireUser(deps.pool, { secure: config.NODE_ENV === "production" });
   app.use("/api/me", requireUser, meRouter);
+  // Documents put requireUser on each exact route, so an unknown subpath under /api/documents mints no user.
+  app.use("/api/documents", documentsRouter(deps, requireUser, log));
 
   app.use((_req, res) => {
     res.status(404).json({ code: "not_found", message: ERROR_MESSAGES.not_found });
