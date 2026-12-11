@@ -1,0 +1,84 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Tokens: warm canvas, hairlines, one action colour (blue), violet for everything the AI produced. */
+@theme inline {
+  --color-canvas: #fffdf9;
+  --color-surface: #f5f4f0;
+  --color-hairline: #e6e3dc;
+  --color-ink: #1a1a1a;
+  --color-ink-muted: #6b6b6b;
+  --color-action: #2563eb;
+  --color-action-hover: #1d4ed8;
+  --color-action-tint: #eef2ff;
+  --color-ai: #6a4bbd;
+  --color-ai-tint: #efe7fd;
+  --color-ai-ink: #4c2f97;
+  --color-status-red: #d92d20;
+  --color-status-amber: #c2680a;
+  --color-status-green: #168f43;
+  --color-status-neutral: #6b6b6b;
+  --color-mark: #fff1a8;
+
+  /* shadcn/ui names, mapped onto the tokens. */
+  --color-background: var(--color-canvas);
+  --color-foreground: var(--color-ink);
+  --color-card: var(--color-canvas);
+  --color-card-foreground: var(--color-ink);
+  --color-popover: var(--color-canvas);
+  --color-popover-foreground: var(--color-ink);
+  --color-primary: var(--color-action);
+  --color-primary-foreground: #ffffff;
+  --color-secondary: var(--color-surface);
+  --color-secondary-foreground: var(--color-ink);
+  --color-muted: var(--color-surface);
+  --color-muted-foreground: var(--color-ink-muted);
+  --color-accent: var(--color-surface);
+  --color-accent-foreground: var(--color-ink);
+  --color-destructive: var(--color-status-red);
+  --color-border: var(--color-hairline);
+  --color-input: #8a8a82;
+  --color-ring: var(--color-action);
+
+  --font-sans: var(--font-figtree), system-ui, sans-serif;
+  --font-title: var(--font-garamond), Georgia, serif;
+  --font-mono: var(--font-plex-mono), ui-monospace, monospace;
+
+  --radius-badge: 4px;
+  --radius-sm: 6px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --shadow-overlay: 0 8px 24px rgba(26, 26, 26, 0.1), 0 1px 2px rgba(26, 26, 26, 0.06);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-hairline);
+  }
+  html,
+  body {
+    height: 100%;
+  }
+  body {
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 15px;
+    line-height: 22px;
+    -webkit-font-smoothing: antialiased;
+  }
+  mark {
+    background: var(--color-mark);
+    color: inherit;
+    border-radius: 2px;
+    padding: 0 1px;
+  }
+}
+
+.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
