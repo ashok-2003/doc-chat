@@ -20,6 +20,9 @@ let contract: Awaited<ReturnType<typeof seedDocument>>;
 let invoices: Awaited<ReturnType<typeof seedDocument>>;
 
 const NEUTRAL = axis(1000);
+// Vectors for the targets: only moderately close to NEUTRAL (cosine 0.32), behind the 30 closer fillers but inside the
+// vector list, so a chunk the keyword (or exact-ID) list puts at rank 1 always scores above any vector-only chunk.
+const near = (i: number): number[] => blend({ 1000: 1, [i]: 3 });
 const clause = "14.2 Either party may terminate this agreement with thirty days written notice.";
 const stems = "Termination fees are payable when the customer cancels early.";
 const hindi = "समाप्ति शुल्क अनुबंध के अनुसार देय है।";
@@ -59,21 +62,39 @@ beforeAll(async () => {
     contract = await seedDocument(tx, {
       title: "Contract",
       chunks: [
-        { content: clause, embedding: axis(1) },
-        { content: stems, embedding: axis(2) },
-        { content: hindi, lang: "hi", embedding: axis(3) },
-        { content: "Governing law is the law of India.", embedding: axis(0) },
+        { content: clause, embedding: near(1) },
+        { content: stems, embedding: near(2) },
+        { content: hindi, lang: "hi", embedding: near(3) },
+        { content: "Governing law is the law of India.", embedding: near(0) },
         { content: "Both: nearest to the query and mentions quasar widgets.", embedding: blend({ 10: 1, 11: 0.1 }) },
-        { content: "Only the keyword quasar widgets appear here.", embedding: axis(12) },
+        { content: "Only the keyword quasar appears here.", embedding: axis(12) },
         { content: "Only nearest to the query, nothing else.", embedding: blend({ 10: 1, 11: 0.2 }) },
       ],
     });
     invoices = await seedDocument(tx, {
       title: "Invoices",
       chunks: [
-        { content: invoice, embedding: axis(4) },
-        { content: "Unrelated filler about office plants.", embedding: axis(5) },
+        { content: invoice, embedding: near(4) },
+        { content: "Unrelated filler about office plants.", embedding: near(5) },
       ],
+    });
+    // Literal-match fixtures for the exact-ID escaping tests.
+    await seedDocument(tx, {
+      title: "Codes",
+      chunks: [
+        { content: "A discount of 50% applies.", embedding: near(20) },
+        { content: "A discount of 505 applies.", embedding: near(21) },
+        { content: "Voucher A_1 is valid.", embedding: near(22) },
+        { content: "Voucher AX1 is valid.", embedding: near(23) },
+      ],
+    });
+    // 30 chunks closer to NEUTRAL than any target (cosine 0.7); the targets follow them, still inside the top-50 vector list.
+    await seedDocument(tx, {
+      title: "Plants",
+      chunks: Array.from({ length: 30 }, (_, i) => ({
+        content: `Office plant number ${i} needs water on Tuesdays.`,
+        embedding: blend({ 1000: 1, [100 + i]: 1 }),
+      })),
     });
     // A superseded version of the contract and an in-progress document: neither may ever be returned.
     await seedDocument(tx, {
@@ -117,44 +138,80 @@ describe("hybridSearch", () => {
     expect(rows.length).toBe(3);
   });
 
-  it("keyword finds exact clause numbers and English stems", async () => {
-    const rows = await search("termination under clause 14.2");
-    expect(contents(rows)).toContain(clause);
-    expect(contents(rows)).toContain(stems);
+  it("keyword finds exact clause numbers", async () => {
+    // limit 1 with a neutral vector: only the keyword list can put the clause first.
+    const rows = await search("termination under clause 14.2", { limit: 1 });
+    expect(contents(rows)).toEqual([clause]);
   });
 
-  it("finds Hindi chunks by their exact word forms", async () => {
-    const rows = await search("समाप्ति शुल्क क्या है");
-    expect(contents(rows)).toContain(hindi);
-    // Not just the vector fallback: the Hindi chunk's vector is far from the neutral query.
-    const vectorOnly = await search("समाप्ति शुल्क क्या है", { embedding: axis(0), mode: "vector", limit: 1 });
+  it("keyword finds English stems", async () => {
+    // "customers cancelling" shares no surface form with the chunk, only the stems custom / cancel.
+    const rows = await search("customers cancelling", { limit: 1 });
+    expect(contents(rows)).toEqual([stems]);
+  });
+
+  it("finds Hindi chunks by their exact word forms, ignoring Hindi stop words", async () => {
+    const rows = await search("समाप्ति शुल्क क्या है", { limit: 1 });
+    expect(contents(rows)).toEqual([hindi]);
+    const vectorOnly = await search("समाप्ति शुल्क क्या है", { mode: "vector", limit: 1 });
     expect(contents(vectorOnly)).not.toContain(hindi);
   });
 
+  it("builds the keyword query without stop words, so a question made of them finds nothing", async () => {
+    const stopOnly = await search("what is the क्या है का", { limit: 200 });
+    const vec = await search("x", { mode: "vector", limit: 200 });
+    const rrf = (rows: SearchCandidate[]) => rows.map((r) => [r.content, r.rrf]);
+    expect(rrf(stopOnly)).toEqual(rrf(vec));
+  });
+
   it("finds exact IDs the tokenizer splits", async () => {
-    const rows = await search("status of INV-2024-0042", { exactIds: ["INV-2024-0042"], limit: 3 });
-    expect(contents(rows)).toContain(invoice);
-    const none = await search("status of the invoice", {
-      embedding: axis(0),
-      exactIds: ["INV-2024-0042"],
-      mode: "vector",
-      limit: 1,
-    });
+    const rows = await search("status of INV-2024-0042", { exactIds: ["INV-2024-0042"], limit: 1 });
+    expect(contents(rows)).toEqual([invoice]);
+    const none = await search("status of the invoice", { exactIds: ["INV-2024-0042"], mode: "vector", limit: 1 });
     expect(contents(none)).not.toContain(invoice);
   });
 
-  it("matches IDs case-insensitively and treats % _ and \\ literally", async () => {
-    expect(contents(await search("x", { exactIds: ["inv-2024-0042"], limit: 3 }))).toContain(invoice);
-    // As LIKE wildcards these would match every chunk; escaped they match nothing, so the exact list adds nothing.
-    for (const id of ["%", "_", "\\", "INV%0042", "INV_2024_0042"]) {
-      const ids = await search("zzzz", { exactIds: [id], embedding: NEUTRAL, limit: 50 });
-      const base = await search("zzzz", { embedding: NEUTRAL, limit: 50 });
-      expect(contents(ids).sort()).toEqual(contents(base).sort());
+  /** content -> rrf for every returned chunk. */
+  const rrfByContent = (rows: SearchCandidate[]): Map<string, number> => new Map(rows.map((r) => [r.content, r.rrf]));
+
+  it("matches IDs case-insensitively", async () => {
+    expect(contents(await search("zzzz", { exactIds: ["inv-2024-0042"], limit: 1 }))).toEqual([invoice]);
+  });
+
+  it("matches % and _ in an ID only literally", async () => {
+    const base = rrfByContent(await search("zzzz", { limit: 200 }));
+    for (const [id, hit, miss] of [
+      ["50%", "A discount of 50% applies.", "A discount of 505 applies."],
+      ["A_1", "Voucher A_1 is valid.", "Voucher AX1 is valid."],
+    ] as const) {
+      const got = rrfByContent(await search("zzzz", { exactIds: [id], limit: 200 }));
+      expect(got.get(hit)).toBeGreaterThan(base.get(hit) ?? 0);
+      expect(got.get(miss)).toBe(base.get(miss));
+      expect(contents(await search("zzzz", { exactIds: [id], limit: 1 }))).toEqual([hit]);
     }
+  });
+
+  it("an ID made only of wildcards or a backslash adds nothing from the exact-ID list", async () => {
+    const base = rrfByContent(await search("zzzz", { limit: 200 }));
+    for (const id of ["%%", "__", "\\", "\\%", "5%_", "%x%"]) {
+      expect(rrfByContent(await search("zzzz", { exactIds: [id], limit: 200 }))).toEqual(base);
+    }
+  });
+
+  it("ignores empty and whitespace-only IDs instead of matching everything", async () => {
+    const base = rrfByContent(await search("zzzz", { limit: 200 }));
+    for (const ids of [[""], ["   "], ["\t\n"], ["", " ", "\0"]]) {
+      expect(rrfByContent(await search("zzzz", { exactIds: ids, limit: 200 }))).toEqual(base);
+    }
+    // Duplicates and padding do not change the result of a real ID.
+    const once = await search("zzzz", { exactIds: ["INV-2024-0042"], limit: 200 });
+    const twice = await search("zzzz", { exactIds: ["INV-2024-0042", " INV-2024-0042 ", ""], limit: 200 });
+    expect(rrfByContent(twice)).toEqual(rrfByContent(once));
   });
 
   it("rank 1 in two lists beats rank 1 in one", async () => {
     const rows = await search("quasar widgets", { embedding: axis(10), limit: 5 });
+    // The keyword-only chunk has one query term, the other has both: its keyword rank is clearly lower.
     expect(rows[0]?.content).toBe("Both: nearest to the query and mentions quasar widgets.");
     const kwOnly = rows.find((r) => r.content.startsWith("Only the keyword"));
     const vecOnly = rows.find((r) => r.content.startsWith("Only nearest"));
@@ -205,13 +262,25 @@ describe("hybridSearch", () => {
   });
 
   it("survives hostile query text", async () => {
-    for (const t of ["'", "a & b | !c", "foo:* (bar)", "<-> <2>", "😀", "the of and", "", "समाप्ति & 'शुल्क'"]) {
+    for (const t of [
+      "'",
+      "a & b | !c",
+      "foo:* (bar)",
+      "<-> <2>",
+      "😀",
+      "the of and",
+      "",
+      "समाप्ति & 'शुल्क'",
+      "a\0b",
+      "\\",
+    ]) {
       await expect(search(t)).resolves.toBeInstanceOf(Array);
+      await expect(search(t, { exactIds: [t] })).resolves.toBeInstanceOf(Array);
     }
   });
 
   it("returns whole candidates: parsed embedding, metadata, rerank null", async () => {
-    const [row] = await search("clause 14.2", { embedding: axis(1), limit: 1 });
+    const [row] = await search("clause 14.2", { embedding: near(1), limit: 1 });
     expect(row).toMatchObject({
       documentId: contract.documentId,
       title: "Contract",
@@ -229,7 +298,7 @@ describe("hybridSearch", () => {
       rerank: null,
     });
     expect(row?.embedding).toHaveLength(1536);
-    expect(row?.embedding[1]).toBeCloseTo(1, 2);
+    expect(row?.embedding[1]).toBeCloseTo(3 / Math.sqrt(10), 2);
     expect(row?.rrf).toBeGreaterThan(0);
   });
 });
@@ -303,28 +372,10 @@ describe("neighborChunks, chunksByKeys, partlySearchable", () => {
 });
 
 describe("performance", () => {
-  it("runs under 150 ms for 12,000 chunks", async () => {
-    const bulkUser = await createTestUser(pool).catch(async () => {
-      const migrator = createPool(inject("migratorUrl"));
-      try {
-        return await createTestUser(migrator);
-      } finally {
-        await migrator.end();
-      }
-    });
-    await withUser(pool, bulkUser, (tx) => seedBulk(tx, "Bulk", 12_000));
-    await withUser(pool, other, (tx) => seedBulk(tx, "Other bulk", 500));
-    // What autovacuum's auto-analyze does shortly after a bulk load; without it the planner works from defaults.
-    const migrator = createPool(inject("migratorUrl"));
-    await migrator.query("ANALYZE");
-    await migrator.end();
+  // Exact scan under row-level security (no index is usable), after one warm-up query; median of 5 runs.
+  const measure = async (asUser: string, text: string): Promise<number[]> => {
     const run = (): Promise<SearchCandidate[]> =>
-      search(`${vocabWord(7)} ${vocabWord(11)} ${vocabWord(13)} 4711`, {
-        embedding: NEUTRAL,
-        exactIds: ["ref-4711"],
-        as: bulkUser,
-        limit: 20,
-      });
+      search(text, { embedding: NEUTRAL, exactIds: ["ref-4711"], as: asUser, limit: 20 });
     await run(); // warm-up
     const times: number[] = [];
     for (let i = 0; i < 5; i++) {
@@ -333,7 +384,39 @@ describe("performance", () => {
       times.push(performance.now() - t0);
       expect(rows.length).toBe(20);
     }
-    // Exact scan under row-level security (no index is usable), after one warm-up query.
-    expect([...times].sort((x, y) => x - y)[2]).toBeLessThan(150);
+    if (process.env.PERF_LOG) console.log(`${text.slice(0, 30)}: ${times.map((t) => t.toFixed(1)).join(", ")} ms`);
+    return times;
+  };
+  const median = (xs: number[]): number => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)] ?? Infinity;
+  const newUser = async (): Promise<string> => {
+    const migrator = createPool(inject("migratorUrl"));
+    try {
+      return await createTestUser(migrator);
+    } finally {
+      await migrator.end();
+    }
+  };
+  const analyze = async (): Promise<void> => {
+    // What autovacuum's auto-analyze does shortly after a bulk load; without it the planner works from defaults.
+    const migrator = createPool(inject("migratorUrl"));
+    await migrator.query("ANALYZE");
+    await migrator.end();
+  };
+
+  it("runs under 150 ms for 12,000 chunks", async () => {
+    const bulkUser = await newUser();
+    await withUser(pool, bulkUser, (tx) => seedBulk(tx, "Bulk", 12_000));
+    await withUser(pool, other, (tx) => seedBulk(tx, "Other bulk", 500));
+    await analyze();
+    expect(median(await measure(bulkUser, `${vocabWord(7)} ${vocabWord(11)} ${vocabWord(13)} 4711`))).toBeLessThan(150);
+  }, 120_000);
+
+  it("runs under 150 ms for a realistic question whose stop words occur in most chunks", async () => {
+    const common = "what is the of and to in क्या है का की के में से और";
+    const bulkUser = await newUser();
+    await withUser(pool, bulkUser, (tx) => seedBulk(tx, "Bulk", 12_000, common));
+    await analyze();
+    const question = `what is the ${vocabWord(7)} ${vocabWord(11)} क्या है का की के में 4711`;
+    expect(median(await measure(bulkUser, question))).toBeLessThan(150);
   }, 120_000);
 });

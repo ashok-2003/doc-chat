@@ -60,6 +60,28 @@ const COLUMNS_TEXT = COLUMNS.replace("cc.embedding AS emb", "cc.embedding::text 
 /** Escapes LIKE metacharacters with a backslash, LIKE's default escape character, so an ID is matched literally. */
 const likePattern = (id: string): string => `%${id.replace(/[\\%_]/g, "\\$&")}%`;
 
+/** Hindi function words: left out of the simple-config query, where nothing else would drop them. */
+const HINDI_STOP_WORDS = new Set(
+  "क्या है हैं का की के में से को और या यह वह एक पर भी तो ही नहीं कि जो था थी थे हो कर लिए गया गई".split(" "),
+);
+
+const stripNul = (s: string): string => s.replaceAll("\0", "");
+
+/**
+ * The words the simple-config query is built from: whitespace-separated tokens with edge punctuation trimmed and Hindi
+ * stop words removed. English stop words are dropped in SQL (a word whose english tsvector is empty), because
+ * plainto_tsquery('simple', ...) keeps every word and an OR query over "what is the" matches nearly every chunk.
+ */
+const simpleWords = (text: string): string[] =>
+  stripNul(text)
+    .split(/\s+/)
+    .map((w) => w.replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, ""))
+    .filter((w) => w !== "" && !HINDI_STOP_WORDS.has(w));
+
+/** Exact IDs as LIKE patterns: NUL bytes removed, blank IDs dropped (they would become %% and match everything), deduplicated. */
+const idPatterns = (ids: string[]): string[] =>
+  [...new Set(ids.map((id) => stripNul(id).trim()).filter((id) => id !== ""))].map(likePattern);
+
 const vectorText = (v: number[]): string => `[${v.join(",")}]`;
 
 const SEARCH_SQL = `
@@ -70,10 +92,11 @@ WITH cand AS NOT MATERIALIZED (
   JOIN chunk_contents cc ON cc.user_id = vc.user_id AND cc.hash = vc.content_hash AND cc.embed_model = $4
   WHERE d.active_version_id IS NOT NULL AND ($5::uuid[] IS NULL OR d.id = ANY($5))
 ),
-q AS (
+q AS MATERIALIZED (
   SELECT CASE WHEN e IS NULL THEN s WHEN s IS NULL THEN e ELSE e || s END AS query
   FROM (SELECT NULLIF(replace(plainto_tsquery('english', $2)::text, '&', '|'), '')::tsquery AS e,
-               NULLIF(replace(plainto_tsquery('simple',  $2)::text, '&', '|'), '')::tsquery AS s) t
+               NULLIF(replace(plainto_tsquery('simple', (SELECT string_agg(w, ' ') FROM unnest($8::text[]) AS w
+                                           WHERE w !~ '^[A-Za-z]+$' OR to_tsvector('english', w) <> ''))::text, '&', '|'), '')::tsquery AS s) t
 ),
 -- One pass over the user's chunks computes all three signals; only keys and three numbers are kept per row.
 scored AS MATERIALIZED (
@@ -108,7 +131,7 @@ ORDER BY fused.rrf DESC, cand."versionId", cand.ordinal`;
 
 /**
  * Vector, keyword (English stems OR simple word forms, so Hindi works) and exact-ID lists fused by RRF (k = 60), over
- * the current user's active versions. `mode: "vector"` leaves out the keyword and exact lists (eval ablation).
+ * the current user's active versions. `documentIds: undefined` means every document; `[]` means none. `mode: "vector"` leaves out the keyword and exact lists (eval ablation).
  */
 export async function hybridSearch(
   tx: UserTx,
@@ -122,14 +145,16 @@ export async function hybridSearch(
     limit: number;
   },
 ): Promise<SearchCandidate[]> {
+  const words = simpleWords(p.text);
   const { rows } = await tx.client.query<Row>(SEARCH_SQL, [
     vectorText(p.embedding),
-    p.text,
-    p.exactIds.map(likePattern),
+    words.join(" "),
+    idPatterns(p.exactIds),
     p.embedModel,
     p.documentIds ?? null,
     p.mode === "hybrid",
     p.limit,
+    words,
   ]);
   return rows.map(toCandidate);
 }

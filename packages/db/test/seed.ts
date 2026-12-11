@@ -127,7 +127,7 @@ export async function seedDocument(
 export const vocabWord = (i: number): string => createHash("md5").update(String(i)).digest("hex").slice(0, 7);
 
 /** `count` filler chunks in one active document, set-based so 12,000 rows seed in seconds. Seeded random vectors. */
-export async function seedBulk(tx: UserTx, title: string, count: number): Promise<SeededDocument> {
+export async function seedBulk(tx: UserTx, title: string, count: number, common = ""): Promise<SeededDocument> {
   const documentId = randomUUID();
   const versionId = randomUUID();
   const { client, userId } = tx;
@@ -142,10 +142,10 @@ export async function seedBulk(tx: UserTx, title: string, count: number): Promis
   await client.query(
     `INSERT INTO chunk_contents (user_id, hash, embed_model, kind, lang, content, prefix, flagged, embedding)
      SELECT $1, md5($2 || n::text), $3, 'text', 'en',
-            'Filler ref-' || n || ' ' || (SELECT string_agg(substr(md5(((n * j) % 2000)::text), 1, 7), ' ') FROM generate_series(1, 12) AS j),
+            'Filler ref-' || n || ' ' || (SELECT string_agg(substr(md5(((n * j) % 2000)::text), 1, 7), ' ') FROM generate_series(1, 12) AS j) || ' ' || $6::text,
             $4, false, (SELECT array_agg(random() - 0.5) FROM generate_series(1, ${DIMS}) WHERE n > 0)::halfvec
      FROM generate_series(1, $5::int) AS n`,
-    [userId, versionId, EMBED_MODEL, title, count],
+    [userId, versionId, EMBED_MODEL, title, count, common],
   );
   await client.query(
     `INSERT INTO version_chunks (version_id, user_id, ordinal, content_hash, page_start, page_end, heading_path, confidence)
