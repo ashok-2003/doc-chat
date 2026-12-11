@@ -14,6 +14,7 @@ TypeScript RAG web app: upload documents, ask questions, get answers with verifi
 
 `pnpm install` · `pnpm build | typecheck | lint | test` (turbo) · `pnpm format:check`
 `pnpm services:up` / `services:down`: Postgres 55442, Redis 56379, MinIO 59100 (console 59101), all on 127.0.0.1. Copy `.env.example` to `.env`.
+`docker compose up -d --build --wait` runs the whole app (migrate, api, worker, web) at http://localhost:3000 with `AI_PROVIDER=fake`; `pnpm e2e` runs the Playwright test against it (first time: `pnpm --filter @doc-chat/e2e exec playwright install chromium`); `scripts/dev.sh` runs api, worker and web on the host with file watching.
 
 ## Rules (short form of the plan's Global Constraints)
 

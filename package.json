@@ -12,6 +12,7 @@
     "typecheck": "turbo run typecheck",
     "lint": "turbo run lint",
     "test": "turbo run test",
+    "e2e": "pnpm --filter @doc-chat/e2e e2e",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "services:up": "docker compose up -d --wait postgres redis minio && docker compose run --rm minio-bucket",

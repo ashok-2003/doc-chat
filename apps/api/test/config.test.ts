@@ -64,6 +64,20 @@ describe("loadConfig", () => {
     expect(ok.AI_PROVIDER).toBe("gemini");
   });
 
+  it("treats empty optional variables as unset", () => {
+    const c = loadConfig({ ...valid, GEMINI_API_KEY: "", VOYAGE_API_KEY: "" } as NodeJS.ProcessEnv);
+    expect(c.GEMINI_API_KEY).toBeUndefined();
+    expect(failure({ ...valid, AI_PROVIDER: "gemini", GEMINI_API_KEY: "", VOYAGE_API_KEY: "v" })).toContain(
+      "GEMINI_API_KEY",
+    );
+  });
+
+  it("refuses the fake provider when NODE_ENV is production", () => {
+    expect(failure({ ...valid, NODE_ENV: "production" })).toContain("AI_PROVIDER");
+    const real = { ...valid, NODE_ENV: "production", AI_PROVIDER: "gemini", GEMINI_API_KEY: "g", VOYAGE_API_KEY: "v" };
+    expect(loadConfig(real as NodeJS.ProcessEnv).NODE_ENV).toBe("production");
+  });
+
   it("rejects an unknown AI_PROVIDER", () => {
     expect(failure({ ...valid, AI_PROVIDER: "openai" })).toContain("AI_PROVIDER");
   });

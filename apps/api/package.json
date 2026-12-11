@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     "./ask": "./src/chat/ask.ts",
+    "./env": "./src/env.ts",
     "./object-store": "./src/object-store.ts"
   },
   "scripts": {

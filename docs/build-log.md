@@ -6,3 +6,12 @@ Places where the AI was wrong while building this project, and how a reviewer or
   fires as soon as the request body has been read, so a listener attached after the handler's first `await` never
   hears the client leave. The test that drops the connection mid-answer caught it; the stream now listens on the
   response's `"close"` and treats a close before `end()` as the client leaving.
+- 2026-12-12 (Task 16, SSE through the Next rewrite): not an AI mistake, a recorded decision. The brief feared the
+  `/api` rewrite might buffer the answer stream and named a fallback (web calls the API origin directly for `/ask`
+  with credentials, CORS allowing only `APP_ORIGIN`). Measured instead of assumed: with `compress: false` the rewrite
+  streams. The e2e test "the first claim appears before the answer finishes" reads the response through the rewrite and
+  needs the claim and `done` events in separate reads; it passes, and a curl through port 3000 shows events 24 ms
+  apart. The fallback was not needed and is not built.
+- 2026-12-12 (Task 16): the first e2e run failed because the fake generator quotes the first sentence of the top
+  chunk, and the 3-page fixture was one chunk that began with the parties clause, not the notice period. Fixed in the
+  fixture (a "Key terms" opening with the notice period), not in the verification code.
