@@ -1,0 +1,176 @@
+// Documents and their versions: the upload checks (spec §7), the document list, and the version state the worker
+// reads and moves along.
+import { randomUUID } from "node:crypto";
+import {
+  LIMITS,
+  PROCESSING_STATUSES,
+  type DocumentDto,
+  type VersionDto,
+  type VersionStats,
+  type VersionStatus,
+} from "@doc-chat/shared";
+import { asc, desc, eq } from "drizzle-orm";
+import type { Enqueue } from "../queue.js";
+import { documents, documentVersions } from "../schema.js";
+import type { UserTx } from "../with-user.js";
+import { DuplicateError, NotFoundError, QuotaError, VersionInProgressError } from "./errors.js";
+import { usageCounts } from "./usage.js";
+
+type VersionRow = typeof documentVersions.$inferSelect;
+
+const toVersionDto = (v: VersionRow): VersionDto => ({
+  id: v.id,
+  versionNo: v.versionNo,
+  fileName: v.fileName,
+  mime: v.mime,
+  bytes: v.bytes,
+  pages: v.pages,
+  status: v.status,
+  error: v.error,
+  stats: v.stats as VersionStats,
+  createdAt: v.createdAt.toISOString(),
+});
+
+/**
+ * Records an uploaded file as a new document titled `title` (no documentId) or a new version of one (which keeps its
+ * title), status "queued", and queues its ingest in the same transaction (job data: ids only). Checks, in order: the
+ * same file is already a live version (DuplicateError); the document is missing (NotFoundError) or still processing a
+ * version (VersionInProgressError); then the user's limits (QuotaError). The user's row is locked first, so one user's
+ * uploads are checked and inserted one at a time.
+ */
+export async function createUpload(
+  tx: UserTx,
+  enqueue: Enqueue,
+  i: {
+    documentId?: string;
+    title: string;
+    fileName: string;
+    fileKey: string;
+    sha256: string;
+    mime: string;
+    bytes: number;
+    pages: number | null;
+  },
+): Promise<{ documentId: string; versionId: string; versionNo: number }> {
+  await tx.client.query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE", [tx.userId]);
+
+  // The predicate of the unique index document_versions_user_sha256_live_unique, checked here so the insert can't fail.
+  const { rows: same } = await tx.client.query<{ title: string; versionNo: number }>(
+    `SELECT d.title, v.version_no AS "versionNo"
+     FROM document_versions v JOIN documents d ON d.id = v.document_id
+     WHERE v.sha256 = $1 AND v.status NOT IN ('superseded', 'failed')
+     LIMIT 1`,
+    [i.sha256],
+  );
+  if (same[0]) throw new DuplicateError(same[0]);
+
+  let versionNo = 1;
+  if (i.documentId) {
+    // FOR SHARE: a delete or version switch of this document waits for this upload.
+    const { rowCount } = await tx.client.query("SELECT 1 FROM documents WHERE id = $1 FOR SHARE", [i.documentId]);
+    if (!rowCount) throw new NotFoundError();
+    const { rows } = await tx.client.query<{ next: number; processing: number }>(
+      `SELECT coalesce(max(version_no), 0)::int + 1 AS next,
+              (count(*) FILTER (WHERE status = ANY($2::text[])))::int AS processing
+       FROM document_versions WHERE document_id = $1`,
+      [i.documentId, [...PROCESSING_STATUSES]],
+    );
+    if (rows[0]!.processing > 0) throw new VersionInProgressError();
+    versionNo = rows[0]!.next;
+  }
+
+  const usage = await usageCounts(tx);
+  if (!i.documentId && usage.documents >= LIMITS.user.maxDocuments) throw new QuotaError("quota_documents");
+  if (usage.bytes + i.bytes > LIMITS.user.maxTotalBytes) throw new QuotaError("quota_storage");
+  if (usage.processing >= LIMITS.user.maxProcessing) throw new QuotaError("too_many_processing");
+
+  const documentId = i.documentId ?? randomUUID();
+  const versionId = randomUUID();
+  if (!i.documentId) {
+    await tx.db.insert(documents).values({ id: documentId, userId: tx.userId, title: i.title });
+  }
+  await tx.db.insert(documentVersions).values({
+    id: versionId,
+    documentId,
+    userId: tx.userId,
+    versionNo,
+    fileKey: i.fileKey,
+    fileName: i.fileName,
+    sha256: i.sha256,
+    mime: i.mime,
+    bytes: i.bytes,
+    pages: i.pages,
+    status: "queued",
+  });
+  await enqueue(tx, "ingest", { userId: tx.userId, versionId });
+  return { documentId, versionId, versionNo };
+}
+
+/** The user's documents, newest first, each with its active version (null until one is ready) and its newest one. */
+export async function listDocuments(tx: UserTx): Promise<DocumentDto[]> {
+  const docs = await tx.db.select().from(documents).orderBy(desc(documents.createdAt), desc(documents.id));
+  const versions = await tx.db.select().from(documentVersions).orderBy(asc(documentVersions.versionNo));
+  const byDocument = new Map<string, VersionRow[]>();
+  for (const v of versions) {
+    const own = byDocument.get(v.documentId);
+    if (own) own.push(v);
+    else byDocument.set(v.documentId, [v]);
+  }
+
+  return docs.flatMap((d) => {
+    const own = byDocument.get(d.id) ?? [];
+    const latest = own.at(-1);
+    if (!latest) return []; // A document is created with its first version, so this does not happen.
+    const active = own.find((v) => v.id === d.activeVersionId);
+    return [
+      {
+        id: d.id,
+        title: d.title,
+        createdAt: d.createdAt.toISOString(),
+        active: active ? toVersionDto(active) : null,
+        latest: toVersionDto(latest),
+        versionCount: own.length,
+      },
+    ];
+  });
+}
+
+/** One version with what the worker needs about it, or null if this user has no such version. */
+export async function getVersion(
+  tx: UserTx,
+  versionId: string,
+): Promise<(VersionDto & { documentId: string; title: string; fileKey: string; isActive: boolean }) | null> {
+  const [row] = await tx.db
+    .select({ version: documentVersions, title: documents.title, activeVersionId: documents.activeVersionId })
+    .from(documentVersions)
+    .innerJoin(documents, eq(documents.id, documentVersions.documentId))
+    .where(eq(documentVersions.id, versionId));
+  if (!row) return null;
+  return {
+    ...toVersionDto(row.version),
+    documentId: row.version.documentId,
+    title: row.title,
+    fileKey: row.version.fileKey,
+    isActive: row.activeVersionId === row.version.id,
+  };
+}
+
+/**
+ * Moves a version along: sets the status if given, merges `stats` into the stored stats (top-level keys replaced), and
+ * sets or clears (null) the error if given. Returns false when the version is gone (its document was deleted).
+ */
+export async function setVersionState(
+  tx: UserTx,
+  versionId: string,
+  s: { status?: VersionStatus; stats?: Partial<VersionStats>; error?: string | null },
+): Promise<boolean> {
+  const { rowCount } = await tx.client.query(
+    `UPDATE document_versions
+     SET status = coalesce($2::text, status),
+         stats = stats || $3::jsonb,
+         error = CASE WHEN $4::boolean THEN $5::text ELSE error END
+     WHERE id = $1`,
+    [versionId, s.status ?? null, JSON.stringify(s.stats ?? {}), s.error !== undefined, s.error ?? null],
+  );
+  return (rowCount ?? 0) > 0;
+}
