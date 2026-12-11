@@ -12,8 +12,8 @@ import type { OnUsage, Providers, UsageKind } from "./ports.js";
 import { judgePrompt, rewritePrompt } from "./prompts.js";
 import { ANSWER_SCHEMA, JUDGE_SCHEMA } from "./schemas.js";
 
-// Output caps (thinking tokens count toward them). They bound the worst-case cost of a single call.
-const MAX_OUTPUT = { readPage: 8_192, answer: 4_096, small: 1_024 } as const;
+/** Output caps (thinking tokens count toward them). They bound the worst-case cost of a single call (spend reservations). */
+export const MAX_OUTPUT = { readPage: 8_192, answer: 4_096, small: 1_024 } as const;
 
 // Gemini Embedding 2 has no task_type; Google's docs put the task in the text instead.
 const embedQueryText = (q: string) => `task: question answering | query: ${q}`;

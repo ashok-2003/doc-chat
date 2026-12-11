@@ -66,6 +66,19 @@ export const UsageDtoSchema = z.object({
 });
 export type UsageDto = z.infer<typeof UsageDtoSchema>;
 
+/** The source panel's view of a cited chunk. `fileUrl`: a short-lived link to the PDF, only while its version is active. */
+export const SourceDtoSchema = z.object({
+  text: z.string(),
+  prefix: z.string(),
+  pageStart: z.number().nullable(),
+  pageEnd: z.number().nullable(),
+  headingPath: z.array(z.string()),
+  flagged: z.boolean(),
+  mime: z.string(),
+  fileUrl: z.string().nullable(),
+});
+export type SourceDto = z.infer<typeof SourceDtoSchema>;
+
 export const AskRequestSchema = z.object({
   question: z.string().trim().min(1).max(LIMITS.chat.maxQuestionChars),
   documentIds: z.array(z.uuid()).max(LIMITS.user.maxDocuments).optional(),

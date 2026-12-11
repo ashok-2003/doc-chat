@@ -9,6 +9,12 @@ export const RAG = {
   perUnitTokens: 1_500,
   contextTokens: 8_000,
   rerankTimeoutMs: 3_000,
+  /** Small-to-big: chunks within this many ordinals of a hit may join its context unit. */
+  neighborRadius: 3,
+  /** The sufficiency judge has no abort of its own; past this the answer goes ahead without it. */
+  judgeTimeoutMs: 10_000,
+  /** Earlier turns shown to the generator (never as a source): at most this many messages and tokens. */
+  history: { messages: 6, tokens: 1_000 },
   chunk: { minTokens: 300, maxTokens: 500, tableMaxTokens: 900, hardMaxTokens: 8_192 },
   embedBatch: 100,
   embedDims: 1536,
