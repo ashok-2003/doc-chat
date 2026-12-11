@@ -1,55 +1,45 @@
-import { LIMITS } from "@doc-chat/shared";
 import mammoth from "mammoth";
 import { NodeType, parse, type HTMLElement, type Node } from "node-html-parser";
 import sanitizeHtml from "sanitize-html";
-import { fromBufferPromise } from "yauzl";
 import type { Block } from "../chunk/blocks.js";
+import { createRunFilter } from "./docx-hidden.js";
+import { checkDocxZip, readDocxParts, storedZip } from "./docx-zip.js";
 import { CorruptFileError } from "./errors.js";
 
-const toBuffer = (bytes: Uint8Array): Buffer => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+/** `flagged`: the document has visible white text, which Task 12 marks on all its chunks. */
+export type DocxResult = { blocks: Block[]; flagged: boolean };
 
-/** Zip-bomb guard from the central directory alone: nothing is inflated. */
-export async function checkDocxZip(bytes: Uint8Array): Promise<"ok" | "zip_bomb" | "corrupt"> {
-  const { maxEntries, maxRatio, maxUncompressedBytes } = LIMITS.docx;
-  try {
-    const zip = await fromBufferPromise(toBuffer(bytes), { lazyEntries: true });
-    if (zip.entryCount > maxEntries) {
-      zip.close();
-      return "zip_bomb";
-    }
-    let total = 0;
-    let hasDocument = false;
-    for await (const entry of zip.eachEntry()) {
-      const { compressedSize: packed, uncompressedSize: size } = entry;
-      total += size;
-      const ratio = packed > 0 ? size / packed : size > 0 ? Infinity : 0;
-      if (total > maxUncompressedBytes || ratio > maxRatio) return "zip_bomb"; // leaving the loop closes the zip
-      if (entry.fileName === "word/document.xml") hasDocument = true;
-    }
-    return hasDocument ? "ok" : "corrupt";
-  } catch {
-    return "corrupt";
-  }
-}
-
-/** DOCX to blocks (no pages): mammoth HTML, sanitized to structure-only tags, then walked. */
-export async function docxToBlocks(bytes: Uint8Array): Promise<Block[]> {
+/**
+ * DOCX to blocks (no pages). Only the parts mammoth reads are inflated, under the size cap; runs Word does not show are
+ * removed; mammoth then reads a stored zip of exactly those checked parts, and its HTML is sanitized and walked.
+ */
+export async function docxToBlocks(bytes: Uint8Array): Promise<DocxResult> {
   const verdict = await checkDocxZip(bytes);
   if (verdict !== "ok") throw new CorruptFileError(`The DOCX failed the zip check (${verdict}).`);
+  const parts = await readDocxParts(bytes);
+  const decode = (b: Buffer | undefined): string | undefined => (b ? new TextDecoder().decode(b) : undefined);
+  const filter = createRunFilter(decode(parts.get("word/styles.xml")));
+  let flagged = false;
+  const checked = new Map<string, Buffer>();
+  for (const [name, data] of parts) {
+    const { xml, white } = filter(decode(data)!); // every part, so a relationship cannot point mammoth at an unfiltered one
+    flagged ||= white;
+    checked.set(name, Buffer.from(xml));
+  }
   let html: string;
   try {
     const result = await mammoth.convertToHtml(
-      { buffer: toBuffer(bytes) },
+      { buffer: await storedZip(checked) },
       {
         externalFileAccess: false, // never follow a linked file or URL from an untrusted document
-        convertImage: mammoth.images.imgElement(() => Promise.resolve({ src: "" })), // skip decoding images
+        convertImage: mammoth.images.imgElement(() => Promise.resolve({ src: "" })), // media is never unpacked
       },
     );
     html = result.value;
   } catch (cause) {
     throw new CorruptFileError("The DOCX could not be read.", { cause });
   }
-  return docxHtmlToBlocks(html);
+  return { blocks: docxHtmlToBlocks(html), flagged };
 }
 
 const ALLOWED_TAGS = [

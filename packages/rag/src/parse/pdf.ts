@@ -28,11 +28,11 @@ const WORD_GAP = 0.15; // a horizontal gap over 0.15 x the item height between i
 const HEADING_RATIO = 1.25; // heading: line height >= 1.25 x the page's median body height
 const PARAGRAPH_GAP = 1.5; // new paragraph when baselines are more than 1.5 line heights apart
 const MAX_HEADING_LEVEL = 6;
-const INVISIBLE_MODES = new Set([3, 7]); // Tr 3 paints nothing; Tr 7 only adds the glyphs to the clip path
+const MIN_ADVANCE = 0.05; // x the item height: narrower average advance per character (Tz 0, Tz 1) counts as hidden
 const MAX_IMAGE_PIXELS = 2 ** 24; // pdf.js skips decoding larger images: a memory guard for untrusted files
 
 const OPEN_OPTIONS = {
-  isEvalSupported: false,
+  isEvalSupported: false, // a no-op in pdf.js 6.5 (no eval path left); kept in case a later build brings one back
   disableFontFace: true,
   useSystemFonts: false,
   enableXfa: false,
@@ -66,8 +66,9 @@ export async function inspectPdf(bytes: Uint8Array): Promise<PdfInfo> {
 }
 
 /**
- * The text layer of every page, without hidden text: items under 1 pt high, of zero width, or mostly off the page are
- * dropped. Invisible (render mode 3) text stays but flags the page for the AI page reader.
+ * The text layer of every page, without hidden text: items under 1 pt high, squeezed to (almost) no width, or mostly off
+ * the page are dropped. Invisible text (any render mode pdf.js paints as nothing) stays but flags the page for the AI
+ * page reader; Task 17 never chunks a flagged page's text layer.
  */
 export async function readPdfTextLayer(bytes: Uint8Array): Promise<TextLayerPage[]> {
   const pdf = await open(bytes);
@@ -155,7 +156,8 @@ const round = (h: number): number => Math.round(h * 2) / 2;
 
 function keepItem(it: { str: string; transform: number[]; width: number; height: number }, frame: Frame): Item[] {
   const chars = countChars(it.str);
-  if (chars === 0 || !(it.height >= MIN_TEXT_HEIGHT) || !(it.width > 0)) return [];
+  if (chars === 0 || !(it.height >= MIN_TEXT_HEIGHT)) return [];
+  if (!(it.width >= MIN_ADVANCE * it.height * Array.from(it.str).length)) return [];
   const m = multiply(frame.base, it.transform as unknown as Matrix);
   const [x, y] = [m[4], m[5]]; // baseline start
   const angle = Math.atan2(m[1], m[0]);
@@ -268,7 +270,8 @@ function scanOperators(
         ctm = multiply(multiply(frame.base, args[2] as Matrix), args[3] as Matrix);
         break;
       case ops.setTextRenderingMode:
-        if (INVISIBLE_MODES.has(args[0] as number)) hasInvisibleText = true;
+        // pdf.js paints with (mode & 3), so 3, 7, 11, -1, 3.5 ... all draw nothing; & applies ToInt32 as pdf.js does
+        if ((Number(args[0]) & 3) === 3) hasInvisibleText = true;
         break;
       case ops.paintImageXObject:
       case ops.paintInlineImageXObject:
