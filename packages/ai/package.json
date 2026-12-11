@@ -3,6 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json --noEmit",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -10,8 +13,14 @@
     "test": "vitest run"
   },
   "devDependencies": {
+    "@testcontainers/redis": "12.2.2",
     "@types/node": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
+  },
+  "dependencies": {
+    "@doc-chat/shared": "workspace:*",
+    "@google/genai": "3.9.0",
+    "ioredis": "6.1.1"
   }
 }
