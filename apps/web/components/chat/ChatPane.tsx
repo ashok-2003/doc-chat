@@ -46,8 +46,11 @@ function apply(live: Live, e: SseEvent): Live {
       };
       return { ...live, message: { ...m, citations: [...m.citations.filter((x) => x.n !== c.n), c] } };
     }
-    case "claim":
-      return { ...live, message: { ...m, claims: [...m.claims, { text: e.text, citations: e.citations }] } };
+    case "claim": {
+      const claims = [...m.claims];
+      claims[e.index] = { text: e.text, citations: e.citations };
+      return { ...live, message: { ...m, claims } };
+    }
     case "done":
       return { ...live, done: true, message: { ...m, status: e.status, missing: e.missing } };
     case "error":
@@ -67,6 +70,8 @@ export function ChatPane({
   const client = useQueryClient();
   const [live, setLive] = useState<Live | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const controller = useRef<AbortController | null>(null);
+  useEffect(() => () => controller.current?.abort(), []);
   const messages = useQuery({
     queryKey: ["messages", conversationId],
     queryFn: () => listMessages(conversationId!),
@@ -80,10 +85,12 @@ export function ChatPane({
   async function submit(question: string) {
     let state: Live = { question, message: liveMessage(), progress: null, done: false };
     setLive(state);
+    const abort = new AbortController();
+    controller.current = abort;
     try {
       const id = conversationId ?? (await createConversation());
       if (conversationId === null) onConversationCreated(id);
-      for await (const e of ask(id, question)) {
+      for await (const e of ask(id, question, undefined, abort.signal)) {
         if (e.type === "error") {
           const wait = e.retryAfterSeconds ? ` Try again in ${e.retryAfterSeconds} s.` : "";
           toast.error(`${e.message}${wait}`);
@@ -94,9 +101,10 @@ export function ChatPane({
       }
       await client.fetchQuery({ queryKey: ["messages", id], queryFn: () => listMessages(id), staleTime: 0 });
     } catch (err) {
+      if (abort.signal.aborted) return;
       toast.error(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
     } finally {
-      setLive(null);
+      if (!abort.signal.aborted) setLive(null);
     }
   }
 

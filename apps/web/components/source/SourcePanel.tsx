@@ -59,7 +59,12 @@ export function SourcePanel({ citation, onClose }: { citation: CitationDto; onCl
         {source.isPending && <p className="text-sm text-ink-muted">Loading the source...</p>}
         {source.isError && <p className="text-sm">{source.error.message}</p>}
         {data && isPdf && data.fileUrl && (
-          <PdfPage fileUrl={data.fileUrl} page={data.pageStart ?? citation.pageStart ?? 1} quote={citation.quote} />
+          <PdfPage
+            key={`${citation.versionId}:${citation.contentHash}`}
+            fileUrl={data.fileUrl}
+            page={data.pageStart ?? citation.pageStart ?? 1}
+            quote={citation.quote}
+          />
         )}
         {data && isPdf && !data.fileUrl && (
           <>

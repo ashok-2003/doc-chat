@@ -244,7 +244,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@24.19.5)(jsdom@31.2.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
+        version: 5.1.2(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
 
   apps/web:
     dependencies:
@@ -261,8 +261,8 @@ importers:
         specifier: 2.1.1
         version: 2.1.1
       lucide-react:
-        specifier: 1.90.0
-        version: 1.90.0(@types/react@19.3.3)(react@19.3.1)
+        specifier: 1.89.0
+        version: 1.89.0(@types/react@19.3.3)(react@19.3.1)
       next:
         specifier: 16.5.1
         version: 16.5.1(@types/node@24.19.5)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -296,7 +296,7 @@ importers:
         version: 4.3.5
       '@testing-library/jest-dom':
         specifier: 8.0.0
-        version: 8.0.0(@testing-library/dom@10.4.2)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.2.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0)))
+        version: 8.0.0(@testing-library/dom@10.4.2)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0)))
       '@testing-library/react':
         specifier: 16.3.3
         version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -316,8 +316,8 @@ importers:
         specifier: 6.3.1
         version: 6.3.1(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
       jsdom:
-        specifier: 31.2.0
-        version: 31.2.0(@napi-rs/canvas@1.2.1)
+        specifier: 31.1.0
+        version: 31.1.0(@napi-rs/canvas@1.2.1)
       tailwindcss:
         specifier: 4.3.5
         version: 4.3.5
@@ -326,7 +326,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@24.19.5)(jsdom@31.2.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
+        version: 5.1.2(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
 
   apps/worker:
     devDependencies:
@@ -338,7 +338,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@24.19.5)(jsdom@31.2.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
+        version: 5.1.2(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
 
   evals:
     devDependencies:
@@ -350,7 +350,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@24.19.5)(jsdom@31.2.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
+        version: 5.1.2(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
 
   packages/ai:
     devDependencies:
@@ -362,7 +362,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@24.19.5)(jsdom@31.2.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
+        version: 5.1.2(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
 
   packages/db:
     devDependencies:
@@ -374,7 +374,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@24.19.5)(jsdom@31.2.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
+        version: 5.1.2(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
 
   packages/rag:
     dependencies:
@@ -399,7 +399,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@24.19.5)(jsdom@31.2.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
+        version: 5.1.2(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
 
   packages/shared:
     dependencies:
@@ -415,7 +415,7 @@ importers:
         version: 6.0.3
       vitest:
         specifier: 'catalog:'
-        version: 5.1.2(@types/node@24.19.5)(jsdom@31.2.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
+        version: 5.1.2(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
 
 packages:
 
@@ -2331,8 +2331,8 @@ packages:
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
-  jsdom@31.2.0:
-    resolution: {integrity: sha512-caXr7Roz//+6iDEMOs+qZr0Fs9CPMx2AErFoDQmmGA14mM4iefbbcikeY5odc8OtlqLaObaB/5P1nlgNzkh9RA==}
+  jsdom@31.1.0:
+    resolution: {integrity: sha512-as/5l6LvvkNodvftPSSdEC3S5kcM5SUi6YV9fl7DnXaAEninZ/qtTfqRu8t7y/KAafQSzdqoCf0YjucP7UHEvA==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
     peerDependencies:
       '@napi-rs/canvas': ^1.0.13
@@ -2439,8 +2439,8 @@ packages:
     resolution: {integrity: sha512-YkzBl7mf6lJnQyG73hQg/cP4ScPVne3glI5MWlBRdHawpugolNHSQE6hQQ98JhSLldiMpC0JC38DUgZsKqXrDQ==}
     engines: {node: 20 || >=22}
 
-  lucide-react@1.90.0:
-    resolution: {integrity: sha512-XI8n7p0/a/mayznuOyYTGudRESzIJcjJfQkZw7/leue3gAjr7wQYcSNnrI1ZY05avg9c1mbyOm+JobTKmfq5nw==}
+  lucide-react@1.89.0:
+    resolution: {integrity: sha512-yBHSg1Axuap6ebaiCNd88ZRE8hEIGyRYiX/4WdXf4bTT5kx/OkDyoILBpB1HaNuA5YvrZXH3A42aeK85mAxV9A==}
     peerDependencies:
       '@types/react': '*'
       react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
@@ -4216,7 +4216,7 @@ snapshots:
       picocolors: 1.1.1
       pretty-format: 27.5.1
 
-  '@testing-library/jest-dom@8.0.0(@testing-library/dom@10.4.2)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.2.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0)))':
+  '@testing-library/jest-dom@8.0.0(@testing-library/dom@10.4.2)(vitest@5.1.2(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0)))':
     dependencies:
       '@adobe/css-tools': 4.5.0
       '@testing-library/dom': 10.4.2
@@ -4226,7 +4226,7 @@ snapshots:
       picocolors: 1.1.1
       redent: 3.0.0
     optionalDependencies:
-      vitest: 5.1.2(@types/node@24.19.5)(jsdom@31.2.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
+      vitest: 5.1.2(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
 
   '@testing-library/react@16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
@@ -4698,7 +4698,7 @@ snapshots:
 
   js-tokens@4.0.0: {}
 
-  jsdom@31.2.0(@napi-rs/canvas@1.2.1):
+  jsdom@31.1.0(@napi-rs/canvas@1.2.1):
     dependencies:
       '@exodus/bytes': 1.16.0
       bcp-47: 3.0.1
@@ -4795,7 +4795,7 @@ snapshots:
 
   lru-cache@11.6.0: {}
 
-  lucide-react@1.90.0(@types/react@19.3.3)(react@19.3.1):
+  lucide-react@1.89.0(@types/react@19.3.3)(react@19.3.1):
     dependencies:
       react: 19.3.1
     optionalDependencies:
@@ -5248,7 +5248,7 @@ snapshots:
       jiti: 2.7.0
       napi-windows-process-start-time: 0.1.0
 
-  vitest@5.1.2(@types/node@24.19.5)(jsdom@31.2.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0)):
+  vitest@5.1.2(@types/node@24.19.5)(jsdom@31.1.0(@napi-rs/canvas@1.2.1))(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0)):
     dependencies:
       '@types/chai': 5.2.3
       '@vitest/mocker': 5.1.2(vite@8.4.2(@types/node@24.19.5)(jiti@2.7.0))
@@ -5266,7 +5266,7 @@ snapshots:
       why-is-node-running: 3.2.1
     optionalDependencies:
       '@types/node': 24.19.5
-      jsdom: 31.2.0(@napi-rs/canvas@1.2.1)
+      jsdom: 31.1.0(@napi-rs/canvas@1.2.1)
     transitivePeerDependencies:
       - msw
 

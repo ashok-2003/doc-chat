@@ -63,3 +63,18 @@ export function matchItems(items: string[], quote: string): Map<number, Range> |
   });
   return out;
 }
+
+export function escapeHtml(s: string): string {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** HTML for one PDF text item (react-pdf's customTextRenderer returns HTML): escaped, with the quote part in <mark>. */
+export function highlightHtml(str: string, range: Range | undefined): string {
+  if (!range) return escapeHtml(str);
+  return `${escapeHtml(str.slice(0, range.start))}<mark>${escapeHtml(str.slice(range.start, range.end))}</mark>${escapeHtml(str.slice(range.end))}`;
+}

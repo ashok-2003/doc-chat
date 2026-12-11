@@ -1,21 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import type { TextContent } from "pdfjs-dist/types/src/display/api.js";
 import "react-pdf/dist/Page/TextLayer.css";
-import { matchItems } from "@/lib/highlight";
+import { highlightHtml, matchItems } from "@/lib/highlight";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
-
-const escapeHtml = (s: string) =>
-  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** One PDF page with the quote wrapped in <mark>. If the quote is not found in the text layer, shows it above the page. */
 export default function PdfPage({ fileUrl, page, quote }: { fileUrl: string; page: number; quote: string }) {
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(360);
-  const [matches, setMatches] = useState<ReturnType<typeof matchItems> | undefined>(undefined);
+  const [items, setItems] = useState<string[] | undefined>(undefined);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -27,22 +24,15 @@ export default function PdfPage({ fileUrl, page, quote }: { fileUrl: string; pag
     return () => ro.disconnect();
   }, []);
 
-  useEffect(() => setMatches(undefined), [fileUrl, page, quote]);
+  // react-pdf reports a page's text once; the match is derived so it follows the quote when only the quote changes.
+  const matches = useMemo(() => (items ? matchItems(items, quote) : undefined), [items, quote]);
 
-  const onText = useCallback(
-    (content: TextContent) => {
-      const items = content.items.map((it) => ("str" in it ? it.str : ""));
-      setMatches(matchItems(items, quote));
-    },
-    [quote],
-  );
+  const onText = useCallback((content: TextContent) => {
+    setItems(content.items.map((it) => ("str" in it ? it.str : "")));
+  }, []);
 
   const render = useCallback(
-    ({ str, itemIndex }: { str: string; itemIndex: number }) => {
-      const r = matches?.get(itemIndex);
-      if (!r) return escapeHtml(str);
-      return `${escapeHtml(str.slice(0, r.start))}<mark>${escapeHtml(str.slice(r.start, r.end))}</mark>${escapeHtml(str.slice(r.end))}`;
-    },
+    ({ str, itemIndex }: { str: string; itemIndex: number }) => highlightHtml(str, matches?.get(itemIndex)),
     [matches],
   );
 

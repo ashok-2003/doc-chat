@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findQuoteRange, matchItems, splitByQuote } from "@/lib/highlight";
+import { escapeHtml, findQuoteRange, highlightHtml, matchItems, splitByQuote } from "@/lib/highlight";
 
 describe("highlight", () => {
   it("splits plain text at the first case-insensitive occurrence", () => {
@@ -21,5 +21,19 @@ describe("highlight", () => {
     expect(m?.get(0)).toEqual({ start: 19, end: 26 });
     expect(m?.get(1)).toEqual({ start: 0, end: 21 });
     expect(m?.has(2)).toBe(false);
+  });
+});
+
+describe("escapeHtml and highlightHtml", () => {
+  it("escapes < > & \" and '", () => {
+    expect(escapeHtml(`<a href="x">Tom & 'Jerry'</a>`)).toBe(
+      "&lt;a href=&quot;x&quot;&gt;Tom &amp; &#39;Jerry&#39;&lt;/a&gt;",
+    );
+  });
+  it("produces no tag from document text, with or without a highlight", () => {
+    const str = "x <img src=x onerror=alert(1)> y";
+    expect(highlightHtml(str, undefined)).not.toContain("<img");
+    expect(highlightHtml(str, { start: 2, end: 10 })).not.toContain("<img");
+    expect(highlightHtml(str, { start: 2, end: 10 })).toContain("<mark>&lt;img src</mark>");
   });
 });

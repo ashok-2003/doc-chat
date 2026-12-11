@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const config: NextConfig = {
+  // Compression would buffer the proxied SSE stream (the API also sends Cache-Control: no-cache, no-transform).
+  compress: false,
   // @doc-chat/shared ships TypeScript source.
   transpilePackages: ["@doc-chat/shared"],
   // The shared package imports "./x.js" for "./x.ts" (NodeNext); webpack needs to be told, Turbopack cannot do it yet.
