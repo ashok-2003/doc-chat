@@ -99,8 +99,10 @@ async function readPage(pdf: PdfDocument, pageNo: number, ops: Ops): Promise<Pag
       height: viewport.height,
       base: viewport.transform as unknown as Matrix,
     };
-    const { items } = await page.getTextContent();
-    const kept = items.flatMap((it) => ("str" in it ? keepItem(it, frame) : []));
+    const { items, styles } = await page.getTextContent();
+    const kept = items.flatMap((it) =>
+      "str" in it ? keepItem(it, frame, styles[it.fontName]?.vertical === true) : [],
+    );
     const { imageArea, hasInvisibleText } = scanOperators(await page.getOperatorList(), ops, frame);
     const pageArea = frame.width * frame.height;
     const share = (a: number): number => (pageArea > 0 ? Math.min(1, a / pageArea) : 0);
@@ -154,10 +156,16 @@ const unitSquare = ([a, b, c, d, e, f]: Matrix): Box =>
 const countChars = (s: string): number => Array.from(s.replace(/\s/gu, "")).length;
 const round = (h: number): number => Math.round(h * 2) / 2;
 
-function keepItem(it: { str: string; transform: number[]; width: number; height: number }, frame: Frame): Item[] {
+function keepItem(
+  it: { str: string; transform: number[]; width: number; height: number },
+  frame: Frame,
+  vertical: boolean,
+): Item[] {
   const chars = countChars(it.str);
-  if (chars === 0 || !(it.height >= MIN_TEXT_HEIGHT)) return [];
-  if (!(it.width >= MIN_ADVANCE * it.height * Array.from(it.str).length)) return [];
+  // pdf.js reports a vertical font's size as the item width and its advance down the column as the height
+  const [size, advance] = vertical ? [it.width, it.height] : [it.height, it.width];
+  if (chars === 0 || !(size >= MIN_TEXT_HEIGHT)) return [];
+  if (!(advance >= MIN_ADVANCE * size * Array.from(it.str).length)) return [];
   const m = multiply(frame.base, it.transform as unknown as Matrix);
   const [x, y] = [m[4], m[5]]; // baseline start
   const angle = Math.atan2(m[1], m[0]);

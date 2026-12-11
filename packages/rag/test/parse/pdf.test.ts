@@ -102,6 +102,13 @@ describe("readPdfTextLayer", () => {
     modes.slice(0, 5).forEach((mode, i) => expect(pages[i]!.text).toContain(`INJECT-MODE${mode}`)); // kept, but flagged
   });
 
+  it("measures vertical text down its column: 12 pt is kept, 0.5 pt is dropped", async () => {
+    // pdf.js reports a vertical font's size as the item width and its advance as the height
+    const [page] = await readPdfTextLayer(fx("vertical.pdf"));
+    expect(page!.lines).toEqual(["Vertical text page.", "VERTICAL-KEPT"]);
+    expect(JSON.stringify(page)).not.toContain("INJECT-VTINY");
+  });
+
   it("counts kept characters and measures text and image coverage", async () => {
     const [scan] = await readPdfTextLayer(fx("image.pdf"));
     expect(scan!.charCount).toBe("Scannedreceipt".length);

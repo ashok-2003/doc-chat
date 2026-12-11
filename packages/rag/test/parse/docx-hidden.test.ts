@@ -73,6 +73,19 @@ describe("createRunFilter", () => {
     expect(texts(defaults(doc(para(run("D1"), run("keep", '<w:vanish w:val="0"/>')))).xml)).toEqual(["keep"]);
   });
 
+  it("rejects styles based on each other in a loop and ignores a style based on itself", () => {
+    const loop = styles(
+      '<w:style w:type="character" w:styleId="A"><w:basedOn w:val="B"/></w:style>' +
+        '<w:style w:type="character" w:styleId="B"><w:basedOn w:val="A"/></w:style>',
+    );
+    expect(() => createRunFilter(loop)(doc(para(run("x", '<w:rStyle w:val="A"/>'))))).toThrow(CorruptFileError);
+    const self = styles(
+      '<w:style w:type="character" w:styleId="Me"><w:basedOn w:val="Me"/><w:rPr><w:vanish/></w:rPr></w:style>',
+    );
+    const out = createRunFilter(self)(doc(para(run("keep"), run("M1", '<w:rStyle w:val="Me"/>'))));
+    expect(texts(out.xml)).toEqual(["keep"]);
+  });
+
   it("flags visible white text unless it sits on a shaded background", () => {
     const white = '<w:color w:val="FFFFFF"/>';
     const filter = createRunFilter();
@@ -86,6 +99,10 @@ describe("createRunFilter", () => {
     expect(filter(doc(shadedCell)).white).toBe(false);
     const whiteCell = `<w:tbl><w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:fill="FFFFFF"/></w:tcPr>${para(run("W5", white))}</w:tc></w:tr></w:tbl>`;
     expect(filter(doc(whiteCell)).white).toBe(true);
+    // the second run in a cell reuses the cell's context; a white run after the table does not
+    const twoRuns = shadedCell.replace("</w:p>", `${run("W6", white)}</w:p>`);
+    expect(filter(doc(twoRuns)).white).toBe(false);
+    expect(filter(doc(twoRuns + para(run("W7", white)))).white).toBe(true);
   });
 
   it("rejects a DOCTYPE and malformed XML", () => {

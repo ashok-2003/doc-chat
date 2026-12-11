@@ -45,6 +45,14 @@ describe("docxToBlocks", () => {
     expect(flagged).toBe(false); // the white header text sits on dark cell shading, so it is visible
   });
 
+  it("rejects a package whose main part is not word/document.xml (an orphan document.xml is never shown)", async () => {
+    await expect(docxToBlocks(fx("orphan-main.docx"))).rejects.toBeInstanceOf(CorruptFileError);
+  });
+
+  it("rejects styles stored at a path other than word/styles.xml", async () => {
+    await expect(docxToBlocks(fx("styles-path.docx"))).rejects.toBeInstanceOf(CorruptFileError);
+  });
+
   it("drops vanished and sub-1 pt runs and flags white text", async () => {
     const { blocks, flagged } = await docxToBlocks(fx("hidden.docx"));
     for (const marker of ["INJECT-VANISH", "INJECT-STYLE-VANISH", "INJECT-TINY", "INJECT-FOOTNOTE-VANISH"]) {

@@ -1,4 +1,5 @@
-import { DOMParser, onWarningStopParsing, XMLSerializer, type Element, type Node } from "@xmldom/xmldom";
+import { XMLSerializer, type Element, type Node } from "@xmldom/xmldom";
+import { parseXml } from "./docx-xml.js";
 import { CorruptFileError } from "./errors.js";
 
 /** Transitional and strict WordprocessingML: mammoth reads both as "w:". Elements are matched by namespace. */
@@ -10,9 +11,13 @@ const OFF = new Set(["0", "false", "off"]);
 const MIN_HALF_POINTS = 2; // under 1 pt, as in the PDF rule
 const NO_BACKGROUND = /^(?:auto|ffffff|none|white)?$/iu;
 const PT_PER_UNIT: Record<string, number> = { pt: 1, mm: 72 / 25.4, cm: 72 / 2.54, in: 72, pc: 12, pi: 12 };
+const MAX_STYLE_CHAIN = 256; // basedOn levels; Word documents use a handful
 
 type Props = { vanish?: boolean; halfPoints?: number; color?: string };
 type Style = { basedOn: string | null; props: Props };
+type Resolved = { props: Props; length: number };
+/** What a run inherits from its ancestors: the nearest paragraph, and whether anything above it is shaded. */
+type Context = { paragraph: Element | null; shaded: boolean };
 
 const isElement = (n: Node | null): n is Element => n?.nodeType === 1;
 const isW = (n: Node | null, local: string): n is Element =>
@@ -55,32 +60,20 @@ const stack = (base: Props, over: Props): Props => ({
   color: over.color ?? base.color,
 });
 
-function parse(xml: string): Element {
-  if (/<!DOCTYPE/iu.test(xml)) throw new CorruptFileError("The DOCX contains a DOCTYPE, which Word never writes.");
-  try {
-    const root = new DOMParser({ onError: onWarningStopParsing }).parseFromString(
-      xml.replace(/^\uFEFF/u, ""),
-      "text/xml",
-    ).documentElement;
-    if (!root) throw new Error("no root element");
-    return root;
-  } catch (cause) {
-    throw new CorruptFileError("The DOCX contains malformed XML.", { cause });
-  }
-}
+const filled = (el: Element | undefined): boolean => !NO_BACKGROUND.test(wAttr(el, "fill") ?? "");
 
-/** Shading or highlight behind the run (run, paragraph, table cell, table or page), so white text there is visible. */
-function onBackground(run: Element, rPr: Element | undefined): boolean {
-  const filled = (el: Element | undefined): boolean => !NO_BACKGROUND.test(wAttr(el, "fill") ?? "");
-  if (filled(child(rPr, "shd")) || !NO_BACKGROUND.test(wAttr(child(rPr, "highlight"), "val") ?? "")) return true;
-  for (let n = run.parentNode; isElement(n); n = n.parentNode) {
-    if (isW(n, "p") && filled(child(child(n, "pPr"), "shd"))) return true;
-    if (isW(n, "tc") && filled(child(child(n, "tcPr"), "shd"))) return true;
-    if (isW(n, "tbl") && filled(child(child(n, "tblPr"), "shd"))) return true;
-    if (isW(n, "document") && !NO_BACKGROUND.test(wAttr(child(n, "background"), "color") ?? "")) return true;
-  }
+/** Shading on this element itself (paragraph, table cell, table or page background) that white text would show on. */
+function ownShading(el: Element): boolean {
+  if (isW(el, "p")) return filled(child(child(el, "pPr"), "shd"));
+  if (isW(el, "tc")) return filled(child(child(el, "tcPr"), "shd"));
+  if (isW(el, "tbl")) return filled(child(child(el, "tblPr"), "shd"));
+  if (isW(el, "document")) return !NO_BACKGROUND.test(wAttr(child(el, "background"), "color") ?? "");
   return false;
 }
+
+/** Run-level shading or highlight. */
+const runShaded = (rPr: Element | undefined): boolean =>
+  filled(child(rPr, "shd")) || !NO_BACKGROUND.test(wAttr(child(rPr, "highlight"), "val") ?? "");
 
 /**
  * Returns a filter for one WordprocessingML part: it removes runs that Word does not show (w:vanish, w:specVanish,
@@ -91,31 +84,67 @@ export function createRunFilter(stylesXml?: string): (xml: string) => { xml: str
   let defaults: Props = {};
   let defaultParagraphStyle: string | null = null;
   if (stylesXml) {
-    const root = parse(stylesXml);
+    const root = parseXml(stylesXml);
     defaults = readProps(child(child(child(root, "docDefaults"), "rPrDefault"), "rPr"));
     for (const style of elementsByName(root, "style")) {
       const id = wAttr(style, "styleId");
       if (id === null) continue;
-      styles.set(id, { basedOn: wAttr(child(style, "basedOn"), "val"), props: readProps(child(style, "rPr")) });
+      const basedOn = wAttr(child(style, "basedOn"), "val");
+      styles.set(id, { basedOn: basedOn === id ? null : basedOn, props: readProps(child(style, "rPr")) });
       const isDefault = !OFF.has((wAttr(style, "default") ?? "0").toLowerCase());
       if (wAttr(style, "type") === "paragraph" && isDefault) defaultParagraphStyle = id;
     }
   }
-  const styleProps = (id: string | null, seen = new Set<string>()): Props => {
-    const style = id === null ? undefined : styles.get(id);
-    if (!style || seen.has(id!)) return {};
-    seen.add(id!);
-    return stack(styleProps(style.basedOn, seen), style.props);
+
+  // each style is resolved once: walk up to the first resolved (or root) style, then fold back down
+  const resolved = new Map<string, Resolved>();
+  const styleProps = (id: string | null): Props => {
+    if (id === null || !styles.has(id)) return {};
+    const pending: string[] = [];
+    const onPath = new Set<string>();
+    let at: string | null = id;
+    while (at !== null && styles.has(at) && !resolved.has(at)) {
+      if (onPath.has(at)) throw new CorruptFileError("The DOCX has styles based on each other in a loop.");
+      if (pending.length >= MAX_STYLE_CHAIN) throw new CorruptFileError("The DOCX has an overlong style chain.");
+      onPath.add(at);
+      pending.push(at);
+      at = styles.get(at)!.basedOn;
+    }
+    let base: Resolved = (at !== null && resolved.get(at)) || { props: {}, length: 0 };
+    for (const sid of pending.reverse()) {
+      base = { props: stack(base.props, styles.get(sid)!.props), length: base.length + 1 };
+      if (base.length > MAX_STYLE_CHAIN) throw new CorruptFileError("The DOCX has an overlong style chain.");
+      resolved.set(sid, base);
+    }
+    return resolved.get(id)!.props;
   };
 
   return (xml) => {
-    const root = parse(xml);
+    const root = parseXml(xml);
+    // each ancestor's context is computed once, so a run never walks further than the nearest known ancestor
+    const contexts = new Map<Node, Context>();
+    const contextOf = (start: Node | null): Context => {
+      const path: Element[] = [];
+      let n = start;
+      while (isElement(n) && !contexts.has(n)) {
+        path.push(n);
+        n = n.parentNode;
+      }
+      let context = (isElement(n) && contexts.get(n)) || { paragraph: null, shaded: false };
+      for (const el of path.reverse()) {
+        context = { paragraph: isW(el, "p") ? el : context.paragraph, shaded: context.shaded || ownShading(el) };
+        contexts.set(el, context);
+      }
+      return context;
+    };
+
+    // decide on every run while the tree is whole, then remove the hidden ones
+    const hidden: Element[] = [];
     let white = false;
     for (const run of elementsByName(root, "r")) {
       const rPr = child(run, "rPr");
-      let paragraph: Node | null = run.parentNode;
-      while (paragraph && !isW(paragraph, "p")) paragraph = paragraph.parentNode;
-      const paragraphStyle = isW(paragraph, "p")
+      const { paragraph, shaded } = contextOf(run.parentNode);
+      const paragraphStyle = paragraph
         ? (wAttr(child(child(paragraph, "pPr"), "pStyle"), "val") ?? defaultParagraphStyle)
         : null;
       const inherited = stack(
@@ -126,13 +155,14 @@ export function createRunFilter(stylesXml?: string): (xml: string) => { xml: str
       const vanish = direct.vanish ?? inherited.vanish;
       const size = direct.halfPoints ?? inherited.halfPoints;
       if (vanish || (size !== undefined && size < MIN_HALF_POINTS)) {
-        run.parentNode?.removeChild(run);
+        hidden.push(run);
         continue;
       }
       const color = direct.color ?? inherited.color;
-      const hasText = elementsByName(run, "t").some((t) => (t.textContent ?? "").trim() !== "");
-      if (hasText && /^ffffff$/iu.test(color ?? "") && !onBackground(run, rPr)) white = true;
+      const hasText = children(run).some((c) => isW(c, "t") && (c.textContent ?? "").trim() !== "");
+      if (hasText && /^ffffff$/iu.test(color ?? "") && !shaded && !runShaded(rPr)) white = true;
     }
+    for (const run of hidden) run.parentNode?.removeChild(run);
     return { xml: new XMLSerializer().serializeToString(root), white };
   };
 }

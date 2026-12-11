@@ -3,6 +3,7 @@ import { NodeType, parse, type HTMLElement, type Node } from "node-html-parser";
 import sanitizeHtml from "sanitize-html";
 import type { Block } from "../chunk/blocks.js";
 import { createRunFilter } from "./docx-hidden.js";
+import { checkRelationships } from "./docx-rels.js";
 import { checkDocxZip, readDocxParts, storedZip } from "./docx-zip.js";
 import { CorruptFileError } from "./errors.js";
 
@@ -10,21 +11,28 @@ import { CorruptFileError } from "./errors.js";
 export type DocxResult = { blocks: Block[]; flagged: boolean };
 
 /**
- * DOCX to blocks (no pages). Only the parts mammoth reads are inflated, under the size cap; runs Word does not show are
- * removed; mammoth then reads a stored zip of exactly those checked parts, and its HTML is sanitized and walked.
+ * DOCX to blocks (no pages). Only the parts mammoth reads are inflated, under the size cap; their relationships must
+ * name the default paths, so Word and mammoth read the same parts; runs Word does not show are removed; mammoth then
+ * reads a stored zip of exactly those checked parts, and its HTML is sanitized and walked.
  */
 export async function docxToBlocks(bytes: Uint8Array): Promise<DocxResult> {
   const verdict = await checkDocxZip(bytes);
   if (verdict !== "ok") throw new CorruptFileError(`The DOCX failed the zip check (${verdict}).`);
   const parts = await readDocxParts(bytes);
   const decode = (b: Buffer | undefined): string | undefined => (b ? new TextDecoder().decode(b) : undefined);
-  const filter = createRunFilter(decode(parts.get("word/styles.xml")));
   let flagged = false;
   const checked = new Map<string, Buffer>();
-  for (const [name, data] of parts) {
-    const { xml, white } = filter(decode(data)!); // every part, so a relationship cannot point mammoth at an unfiltered one
-    flagged ||= white;
-    checked.set(name, Buffer.from(xml));
+  try {
+    checkRelationships(decode(parts.get("_rels/.rels")), decode(parts.get("word/_rels/document.xml.rels")));
+    const filter = createRunFilter(decode(parts.get("word/styles.xml")));
+    for (const [name, data] of parts) {
+      const { xml, white } = filter(decode(data)!); // every part, so a relationship cannot point mammoth at an unfiltered one
+      flagged ||= white;
+      checked.set(name, Buffer.from(xml));
+    }
+  } catch (cause) {
+    if (cause instanceof CorruptFileError) throw cause;
+    throw new CorruptFileError("The DOCX could not be read.", { cause });
   }
   let html: string;
   try {

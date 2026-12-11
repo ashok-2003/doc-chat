@@ -30,7 +30,8 @@ export async function checkDocxZip(bytes: Uint8Array): Promise<"ok" | "zip_bomb"
     }
     // yauzl reads exactly the end record's entry count; another record right after them is a listing other zip
     // readers would see and this check would not
-    const cursor = (zip as unknown as { readEntryCursor: number }).readEntryCursor; // typed as boolean in @types/yauzl
+    // yauzl's private cursor (typed as boolean in @types/yauzl); yauzl is pinned exactly and a test covers this check
+    const cursor = (zip as unknown as { readEntryCursor: number }).readEntryCursor;
     if (cursor + 4 <= buffer.length && buffer.readUInt32LE(cursor) === CENTRAL_RECORD) return "corrupt";
     return hasDocument ? "ok" : "corrupt";
   } catch {
@@ -39,11 +40,12 @@ export async function checkDocxZip(bytes: Uint8Array): Promise<"ok" | "zip_bomb"
 }
 
 /**
- * The parts mammoth reads. `_rels/.rels` is left out, so mammoth falls back to word/document.xml (which
- * `checkDocxZip` requires) and to the default paths of the other parts; media is never read.
+ * The parts mammoth reads, at the paths `checkRelationships` holds them to; media is never read. mammoth reads a part
+ * only when it is in the zip it is given, so it can never reach a part that was not checked.
  */
 const MAMMOTH_PARTS = new Set([
   "[Content_Types].xml",
+  "_rels/.rels",
   "word/document.xml",
   "word/_rels/document.xml.rels",
   "word/styles.xml",
