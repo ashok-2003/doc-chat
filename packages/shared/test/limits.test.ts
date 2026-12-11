@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { ApiErrorSchema, AskRequestSchema, ERROR_MESSAGES, ErrorCodeSchema, LIMITS, PROCESSING_STATUSES, RAG } from "../src/index.js";
+import {
+  ApiErrorSchema,
+  AskRequestSchema,
+  ERROR_MESSAGES,
+  ErrorCodeSchema,
+  LIMITS,
+  PROCESSING_STATUSES,
+  RAG,
+} from "../src/index.js";
 
 describe("limits", () => {
   it("limits match the approved spec", () => {
@@ -19,7 +27,9 @@ describe("limits", () => {
     expect(ERROR_MESSAGES.too_many_processing).toMatch(/^Two /);
   });
   it("validates api errors and ask requests", () => {
-    expect(ApiErrorSchema.parse({ code: "rate_limited", message: "x", retryAfterSeconds: 3 }).code).toBe("rate_limited");
+    expect(ApiErrorSchema.parse({ code: "rate_limited", message: "x", retryAfterSeconds: 3 }).code).toBe(
+      "rate_limited",
+    );
     expect(ApiErrorSchema.safeParse({ code: "nope", message: "x" }).success).toBe(false);
     expect(AskRequestSchema.parse({ question: "  hi  " }).question).toBe("hi");
     expect(AskRequestSchema.safeParse({ question: "   " }).success).toBe(false);
@@ -29,7 +39,9 @@ describe("limits", () => {
   it("accepts valid uuid lists and caps them at the document limit", () => {
     const u = "3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e";
     expect(AskRequestSchema.safeParse({ question: "q", documentIds: [u, u] }).success).toBe(true);
-    expect(AskRequestSchema.safeParse({ question: "q", documentIds: Array(LIMITS.user.maxDocuments + 1).fill(u) }).success).toBe(false);
+    expect(
+      AskRequestSchema.safeParse({ question: "q", documentIds: Array(LIMITS.user.maxDocuments + 1).fill(u) }).success,
+    ).toBe(false);
   });
   it("lists processing statuses", () => {
     expect(PROCESSING_STATUSES).toEqual(["queued", "reading", "indexing", "waiting_budget", "needs_decision"]);

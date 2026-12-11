@@ -23,16 +23,25 @@ const longProse = (sentences: number): string => {
   return paras.join("\n\n");
 };
 const table = (t: { header: string[] | null; rows: string[][]; caption?: string | null }): Block => ({
-  type: "table", caption: t.caption ?? null, header: t.header, rows: t.rows, pageStart: 1, pageEnd: 1,
+  type: "table",
+  caption: t.caption ?? null,
+  header: t.header,
+  rows: t.rows,
+  pageStart: 1,
+  pageEnd: 1,
 });
-const rowsOf = (n: number): string[][] => Array.from({ length: n }, (_, i) => [`Item number ${i} ${WORDS[i % 10]}`, `${i * 17}.00`]);
+const rowsOf = (n: number): string[][] =>
+  Array.from({ length: n }, (_, i) => [`Item number ${i} ${WORDS[i % 10]}`, `${i * 17}.00`]);
 const page = (pageNo: number, blocks: Block[], lines: string[]): Page => ({ pageNo, blocks, lines });
 const para = (text: string, p: number): Block => ({ type: "paragraph", text, page: p });
 
 describe("chunkBlocks", () => {
   it("records heading paths and never crosses a heading", () => {
     const c = chunkBlocks(markdownToBlocks("# Terms\n## 14 Termination\nA.\n## 15 Fees\nB.", 1));
-    expect(c.map((x) => x.headingPath)).toEqual([["Terms", "14 Termination"], ["Terms", "15 Fees"]]);
+    expect(c.map((x) => x.headingPath)).toEqual([
+      ["Terms", "14 Termination"],
+      ["Terms", "15 Fees"],
+    ]);
   });
 
   it("truncates the path when a shallower heading arrives", () => {
@@ -108,7 +117,17 @@ describe("chunkBlocks", () => {
 
   it("splits an oversized single table row so every chunk stays within the limit", () => {
     const big = Array.from({ length: 3_000 }, (_, i) => `word${i}`).join(" ");
-    const c = chunkBlocks([table({ header: ["Item", "Notes"], rows: [["a", "1"], ["big", big], ["z", "2"]], caption: "Table 9" })]);
+    const c = chunkBlocks([
+      table({
+        header: ["Item", "Notes"],
+        rows: [
+          ["a", "1"],
+          ["big", big],
+          ["z", "2"],
+        ],
+        caption: "Table 9",
+      }),
+    ]);
     expect(c.length).toBeGreaterThan(1);
     for (const x of c) expect(countTokens(x.content)).toBeLessThanOrEqual(900);
     expect(c.map((x) => x.content).join(" ")).toContain("word2999");
@@ -140,24 +159,44 @@ describe("chunkBlocks", () => {
 
 describe("markdownToBlocks", () => {
   it("parses an HTML table in Markdown", () =>
-    expect(markdownToBlocks("<table><tr><th>A</th></tr><tr><td>1</td></tr></table>", 3)[0])
-      .toMatchObject({ type: "table", header: ["A"], rows: [["1"]], pageStart: 3 }));
+    expect(markdownToBlocks("<table><tr><th>A</th></tr><tr><td>1</td></tr></table>", 3)[0]).toMatchObject({
+      type: "table",
+      header: ["A"],
+      rows: [["1"]],
+      pageStart: 3,
+    }));
 
   it("reads a caption and a table split by blank lines", () => {
-    const [b] = markdownToBlocks("<table>\n<caption>Table 1: Fees</caption>\n\n<tr><th>A</th><th>B</th></tr>\n\n<tr><td>1</td><td>2</td></tr></table>", 1);
+    const [b] = markdownToBlocks(
+      "<table>\n<caption>Table 1: Fees</caption>\n\n<tr><th>A</th><th>B</th></tr>\n\n<tr><td>1</td><td>2</td></tr></table>",
+      1,
+    );
     expect(b).toMatchObject({ caption: "Table 1: Fees", header: ["A", "B"], rows: [["1", "2"]] });
   });
 
   it("parses a pipe table", () => {
-    expect(markdownToBlocks("| A | B |\n| - | - |\n| 1 | 2 |", 1)[0]).toMatchObject({ header: ["A", "B"], rows: [["1", "2"]] });
+    expect(markdownToBlocks("| A | B |\n| - | - |\n| 1 | 2 |", 1)[0]).toMatchObject({
+      header: ["A", "B"],
+      rows: [["1", "2"]],
+    });
   });
 });
 
 describe("removeRepeatedHeadersFooters", () => {
   it("drops repeated headers and footers, including page numbers", () => {
     const pages = [1, 2, 3, 4, 5].map((n) =>
-      page(n, [para("ACME CONFIDENTIAL", n), para(`Body of page ${n} text.`, n), para(`Page ${n} of 5`, n)],
-        ["ACME CONFIDENTIAL", "intro line", `Body of page ${n} text.`, "closing line", ...(n === 3 ? ["Only here"] : []), `Page ${n} of 5`]),
+      page(
+        n,
+        [para("ACME CONFIDENTIAL", n), para(`Body of page ${n} text.`, n), para(`Page ${n} of 5`, n)],
+        [
+          "ACME CONFIDENTIAL",
+          "intro line",
+          `Body of page ${n} text.`,
+          "closing line",
+          ...(n === 3 ? ["Only here"] : []),
+          `Page ${n} of 5`,
+        ],
+      ),
     );
     const out = removeRepeatedHeadersFooters(pages);
     for (const p of out) {
@@ -168,7 +207,20 @@ describe("removeRepeatedHeadersFooters", () => {
   });
 
   it("keeps a line that appears on one page only and trims a header glued to a paragraph", () => {
-    const pages = [1, 2, 3].map((n) => page(n, [para(`HDR\nBody ${n}`, n)], ["HDR", "filler a", `Body ${n}`, `distinct ending ${"x".repeat(n)}`, `another ${"y".repeat(n)}`, ...(n === 1 ? ["Unique"] : [])]));
+    const pages = [1, 2, 3].map((n) =>
+      page(
+        n,
+        [para(`HDR\nBody ${n}`, n)],
+        [
+          "HDR",
+          "filler a",
+          `Body ${n}`,
+          `distinct ending ${"x".repeat(n)}`,
+          `another ${"y".repeat(n)}`,
+          ...(n === 1 ? ["Unique"] : []),
+        ],
+      ),
+    );
     const out = removeRepeatedHeadersFooters(pages);
     expect(out[0]?.lines).toContain("Unique");
     expect(out[1]?.blocks[0]).toMatchObject({ text: "Body 2" });
@@ -176,9 +228,14 @@ describe("removeRepeatedHeadersFooters", () => {
 
   it("never strips a page number out of body text or a numbered heading", () => {
     const pages = [1, 2, 3, 4, 5, 14].map((n) => {
-      const heading: Block = n === 14 ? { type: "heading", level: 2, text: "14 Termination", page: n } : para(`Body ${n}`, n);
+      const heading: Block =
+        n === 14 ? { type: "heading", level: 2, text: "14 Termination", page: n } : para(`Body ${n}`, n);
       const body = para(`${n} months notice applies`, n);
-      return page(n, [heading, body, para(String(n), n)], ["Header text", `top ${"x".repeat(n)}`, `${n} months notice applies`, `mid ${"y".repeat(n)}`, `${n}`]);
+      return page(
+        n,
+        [heading, body, para(String(n), n)],
+        ["Header text", `top ${"x".repeat(n)}`, `${n} months notice applies`, `mid ${"y".repeat(n)}`, `${n}`],
+      );
     });
     const out = removeRepeatedHeadersFooters(pages);
     const p3 = out.find((p) => p.pageNo === 3);
@@ -195,7 +252,14 @@ describe("removeRepeatedHeadersFooters", () => {
 });
 
 describe("mergeCrossPageTables", () => {
-  const t = (header: string[] | null, p: number, rows: string[][]): Block => ({ type: "table", caption: null, header, rows, pageStart: p, pageEnd: p });
+  const t = (header: string[] | null, p: number, rows: string[][]): Block => ({
+    type: "table",
+    caption: null,
+    header,
+    rows,
+    pageStart: p,
+    pageEnd: p,
+  });
 
   it("merges a table that continues on the next page", () => {
     const out = mergeCrossPageTables([
@@ -203,7 +267,16 @@ describe("mergeCrossPageTables", () => {
       page(5, [t(null, 5, [["4", "5", "6"]]), para("After", 5)], []),
     ]);
     expect(out).toHaveLength(3);
-    expect(out[1]).toMatchObject({ type: "table", pageStart: 4, pageEnd: 5, header: ["A", "B", "C"], rows: [["1", "2", "3"], ["4", "5", "6"]] });
+    expect(out[1]).toMatchObject({
+      type: "table",
+      pageStart: 4,
+      pageEnd: 5,
+      header: ["A", "B", "C"],
+      rows: [
+        ["1", "2", "3"],
+        ["4", "5", "6"],
+      ],
+    });
   });
 
   it("does not merge different column counts or different headers", () => {
@@ -213,7 +286,9 @@ describe("mergeCrossPageTables", () => {
 
   it("merges a repeated identical header and chains across three pages", () => {
     const out = mergeCrossPageTables([
-      page(1, [t(["A"], 1, [["1"]])], []), page(2, [t(["A"], 2, [["2"]])], []), page(3, [t(null, 3, [["3"]])], []),
+      page(1, [t(["A"], 1, [["1"]])], []),
+      page(2, [t(["A"], 2, [["2"]])], []),
+      page(3, [t(null, 3, [["3"]])], []),
     ]);
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({ pageStart: 1, pageEnd: 3, rows: [["1"], ["2"], ["3"]] });
@@ -222,7 +297,9 @@ describe("mergeCrossPageTables", () => {
 
 describe("prefix", () => {
   it("builds a deterministic prefix", () =>
-    expect(buildPrefix("Acme MSA", ["14 Termination"], "Table 3: Fees")).toBe("Acme MSA › 14 Termination › Table 3: Fees"));
+    expect(buildPrefix("Acme MSA", ["14 Termination"], "Table 3: Fees")).toBe(
+      "Acme MSA › 14 Termination › Table 3: Fees",
+    ));
   it("omits empty parts", () => expect(buildPrefix("Acme MSA", [], null)).toBe("Acme MSA"));
   it("hashes prefix + newline + content", () => {
     expect(chunkHash("p", "c")).toMatch(/^[0-9a-f]{64}$/);

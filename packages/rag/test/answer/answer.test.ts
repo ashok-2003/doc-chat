@@ -1,14 +1,21 @@
 import { describe, expect, it } from "vitest";
 import { RAG } from "@doc-chat/shared";
 import {
-  buildAnswerPrompt, ClaimStreamError, ClaimStreamParser, decideGate, newBoundary, verifyClaim, type RawClaim,
+  buildAnswerPrompt,
+  ClaimStreamError,
+  ClaimStreamParser,
+  decideGate,
+  newBoundary,
+  verifyClaim,
+  type RawClaim,
 } from "../../src/index.js";
 import { cand, unitOf } from "../helpers.js";
 
 const claim = (text: string, quote: string, source = "S1"): RawClaim => ({ text, citations: [{ source, quote }] });
 
 describe("ClaimStreamParser", () => {
-  const json = '{"claims":[{"text":"Fee is {x}","citations":[{"source":"S1","quote":"a}"}]},{"text":"B","citations":[]}],"status":"partial","missing":"dates"}';
+  const json =
+    '{"claims":[{"text":"Fee is {x}","citations":[{"source":"S1","quote":"a}"}]},{"text":"B","citations":[]}],"status":"partial","missing":"dates"}';
   it("streams claims one by one, including braces inside strings", () => {
     const p = new ClaimStreamParser();
     const got = [...json.match(/.{1,7}/gs)!].flatMap((s) => p.push(s));
@@ -22,7 +29,8 @@ describe("ClaimStreamParser", () => {
   });
   it("tolerates a code fence, whitespace and escaped quotes", () => {
     const p = new ClaimStreamParser();
-    const s = '```json\n {\n "claims" : [ { "text": "say \\"hi\\" \\\\", "citations": [] } ],\n "status": "answered", "missing": "" }\n```';
+    const s =
+      '```json\n {\n "claims" : [ { "text": "say \\"hi\\" \\\\", "citations": [] } ],\n "status": "answered", "missing": "" }\n```';
     const got = [...s.match(/.{1,5}/gs)!].flatMap((c) => p.push(c));
     expect(got).toEqual([{ text: 'say "hi" \\', citations: [] }]);
     expect(p.end()).toEqual({ status: "answered", missing: null });
@@ -45,7 +53,13 @@ describe("verifyClaim", () => {
     expect(verifyClaim(claim("Fee applies.", "late fee of ₹500", "S9"), units)).toBeNull();
   });
   it("lets a claim survive through another citation when one source is unknown", () => {
-    const c: RawClaim = { text: "Fee applies.", citations: [{ source: "S9", quote: "late fee of ₹500" }, { source: "S1", quote: "late fee of ₹500" }] };
+    const c: RawClaim = {
+      text: "Fee applies.",
+      citations: [
+        { source: "S9", quote: "late fee of ₹500" },
+        { source: "S1", quote: "late fee of ₹500" },
+      ],
+    };
     expect(verifyClaim(c, units)?.citations).toHaveLength(1);
   });
   it("drops quotes shorter than 8 normalized chars", () => {
@@ -81,7 +95,9 @@ describe("verifyClaim", () => {
     it("accepts a quote ending in a word right before a number", () =>
       expect(verifyClaim(claim("Fees apply.", "The late fee of"), src)).not.toBeNull());
     it("finds a later occurrence when the first one cuts a number", () =>
-      expect(verifyClaim(claim("Fee 5.", "fee is 5"), unitOf("The fee is 50. Also the fee is 5 rupees."))).not.toBeNull());
+      expect(
+        verifyClaim(claim("Fee 5.", "fee is 5"), unitOf("The fee is 50. Also the fee is 5 rupees.")),
+      ).not.toBeNull());
   });
   it("needs only one citation when the claim has no numbers", () =>
     expect(verifyClaim(claim("Fees apply.", "The late fee of ₹500 applies."), units)).not.toBeNull());
@@ -108,7 +124,16 @@ describe("buildAnswerPrompt", () => {
     expect(p.system).toContain('"partial"');
   });
   it("renders title, pages and section lines in the agreed shape", () => {
-    const units = [{ ref: "S1", hit: cand({ pageStart: 3, pageEnd: 5, headingPath: ["A", "B"], content: "one" }), chunks: [cand({ pageStart: 3, pageEnd: 5, content: "one" }), cand({ ordinal: 1, pageStart: 3, pageEnd: 5, content: "two" })] }];
+    const units = [
+      {
+        ref: "S1",
+        hit: cand({ pageStart: 3, pageEnd: 5, headingPath: ["A", "B"], content: "one" }),
+        chunks: [
+          cand({ pageStart: 3, pageEnd: 5, content: "one" }),
+          cand({ ordinal: 1, pageStart: 3, pageEnd: 5, content: "two" }),
+        ],
+      },
+    ];
     const u = buildAnswerPrompt("q", units, "ab12").user;
     expect(u).toContain("<<SOURCE S1 ab12>>\ntitle: Policy\npages: 3–5\nsection: A › B\none\n\ntwo\n<<END S1 ab12>>");
   });

@@ -6,7 +6,11 @@ const { minTokens, maxTokens, tableMaxTokens } = RAG.chunk;
 
 type Table = Extract<Block, { type: "table" }>;
 
-const escapeCell = (c: string): string => c.replace(/\r?\n|\r/gu, " ").replace(/\|/gu, "\\|").trim();
+const escapeCell = (c: string): string =>
+  c
+    .replace(/\r?\n|\r/gu, " ")
+    .replace(/\|/gu, "\\|")
+    .trim();
 const renderRow = (cells: string[]): string => `| ${cells.map(escapeCell).join(" | ")} |`;
 
 /** Header row and separator row; a headerless table has neither. */
@@ -63,9 +67,7 @@ class ProsePacker {
   private tokens = 0;
   private pages: number[] = [];
 
-  constructor(
-    private readonly emit: (content: string, pages: number[]) => void,
-  ) {}
+  constructor(private readonly emit: (content: string, pages: number[]) => void) {}
 
   add(atom: Atom): void {
     const candidate = this.text ? this.text + atom.sep + atom.text : atom.text;

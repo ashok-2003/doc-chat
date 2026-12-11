@@ -34,7 +34,10 @@ describe("buildContextUnits", () => {
   });
   it("respects the per-unit token cap", () => {
     const per = countTokens(ch(0, 100).content);
-    const [u] = buildContextUnits([ch(5, 100)], [ch(4, 100), ch(6, 100), ch(3, 100), ch(7, 100)], { perUnitTokens: per * 3, totalTokens: 8000 });
+    const [u] = buildContextUnits([ch(5, 100)], [ch(4, 100), ch(6, 100), ch(3, 100), ch(7, 100)], {
+      perUnitTokens: per * 3,
+      totalTokens: 8000,
+    });
     expect(u?.chunks.map((c) => c.ordinal)).toEqual([4, 5, 6]);
   });
   it("respects the overall cap and never reuses a chunk", () => {

@@ -37,9 +37,7 @@ export function removeRepeatedHeadersFooters(pages: Page[]): Page[] {
     const keys = new Set(edgeIndexes(p.lines).map((i) => normalizeLine(p.lines[i] ?? "")));
     for (const k of keys) pagesWithKey.set(k, (pagesWithKey.get(k) ?? 0) + 1);
   }
-  const repeated = new Set(
-    [...pagesWithKey].filter(([, n]) => n / pages.length >= MIN_SHARE).map(([k]) => k),
-  );
+  const repeated = new Set([...pagesWithKey].filter(([, n]) => n / pages.length >= MIN_SHARE).map(([k]) => k));
   if (repeated.size === 0) return pages;
 
   return pages.map((p) => {
