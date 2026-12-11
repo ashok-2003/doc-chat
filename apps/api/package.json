@@ -15,6 +15,7 @@
     "dev": "tsx watch src/server.ts"
   },
   "devDependencies": {
+    "@types/busboy": "1.5.5",
     "@types/cookie-parser": "1.4.10",
     "@types/express": "5.0.6",
     "@types/node": "catalog:",
@@ -33,6 +34,7 @@
     "@doc-chat/db": "workspace:*",
     "@doc-chat/rag": "workspace:*",
     "@doc-chat/shared": "workspace:*",
+    "busboy": "1.6.0",
     "cookie-parser": "1.4.7",
     "express": "5.3.0",
     "ioredis": "6.1.1",

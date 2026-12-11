@@ -7,6 +7,7 @@ import { errorHandler } from "./errors.js";
 import { requireUser as createRequireUser } from "./identity.js";
 import { originCheck } from "./origin-check.js";
 import { chatRouter } from "./routes/chat.js";
+import { documentsRouter } from "./routes/documents.js";
 import { healthRouter } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { sourceRouter } from "./routes/source.js";
@@ -28,6 +29,8 @@ export function createApp(deps: AppDeps, log = pino({ level: process.env.LOG_LEV
   // These routers put requireUser on each route, so an unknown path under them mints no user.
   app.use("/api/conversations", chatRouter(deps, requireUser, log));
   app.use("/api/sources", sourceRouter(deps, requireUser));
+  // Documents put requireUser on each exact route, so an unknown subpath under /api/documents mints no user.
+  app.use("/api/documents", documentsRouter(deps, requireUser, log));
 
   app.use((_req, res) => {
     res.status(404).json({ code: "not_found", message: ERROR_MESSAGES.not_found });

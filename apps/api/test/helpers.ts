@@ -4,8 +4,8 @@ import { Redis } from "ioredis";
 import { pino, type Logger } from "pino";
 import { inject } from "vitest";
 import { createApp } from "../src/app.js";
+import type { AppDeps } from "../src/deps.js";
 import type { ApiConfig } from "../src/config.js";
-import type { AiFactory } from "../src/deps.js";
 import { createMemoryStore } from "../src/object-store.js";
 
 export const APP_ORIGIN = "https://app.example";
@@ -27,10 +27,11 @@ export const testConfig = (over: Partial<ApiConfig> = {}): ApiConfig => ({
 });
 
 /**
- * The app on the test database and Redis, with the memory store and fake AI (or `o.ai`), logging nowhere unless
- * `o.log` is given. Call close() in afterAll.
+ * The app on the test database and Redis, with the memory store and fake AI. `o` overrides any dependency
+ * (e.g. `ai`, `store`, `upload`); logging goes nowhere unless `o.log` is given. Call close() in afterAll.
  */
-export function buildTestApp(over: Partial<ApiConfig> = {}, o: { ai?: AiFactory; log?: Logger } = {}) {
+export function buildTestApp(over: Partial<ApiConfig> = {}, o: Partial<AppDeps> & { log?: Logger } = {}) {
+  const { log, ...deps } = o;
   const pool = createPool(inject("runtimeUrl"), 5);
   const redis = new Redis(inject("redisUrl"));
   const app = createApp(
@@ -39,11 +40,12 @@ export function buildTestApp(over: Partial<ApiConfig> = {}, o: { ai?: AiFactory;
       redis,
       enqueue: async () => {},
       store: createMemoryStore(),
-      ai: o.ai ?? ((onUsage) => createFakeProviders({ onUsage })),
+      ai: (onUsage) => createFakeProviders({ onUsage }),
       spend: createSpendGuard(redis),
       config: testConfig(over),
+      ...deps,
     },
-    o.log ?? pino({ level: "silent" }),
+    log ?? pino({ level: "silent" }),
   );
   return {
     app,

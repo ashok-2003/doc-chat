@@ -9,8 +9,10 @@ export class HttpError extends Error {
     public readonly status: number,
     public readonly code: ErrorCode,
     public readonly retryAfterSeconds?: number,
+    /** Only for a message that must carry a value (the duplicate's title); it must never hold file text beyond that. */
+    message: string = ERROR_MESSAGES[code],
   ) {
-    super(ERROR_MESSAGES[code]);
+    super(message);
     this.name = "HttpError";
   }
 }
@@ -26,7 +28,7 @@ export function errorHandler(log: Logger): ErrorRequestHandler {
       if (err.retryAfterSeconds !== undefined) res.set("Retry-After", String(Math.ceil(err.retryAfterSeconds)));
       res.status(err.status).json({
         code: err.code,
-        message: ERROR_MESSAGES[err.code],
+        message: err.message,
         ...(err.retryAfterSeconds !== undefined && { retryAfterSeconds: err.retryAfterSeconds }),
       });
       return;

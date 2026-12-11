@@ -20,6 +20,8 @@ export const ErrorCodeSchema = z.enum([
   "not_found",
   "invalid_request",
   "forbidden_origin",
+  "upload_timeout",
+  "busy",
   "internal",
 ]);
 export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
@@ -41,6 +43,8 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   not_found: "We could not find what you asked for.",
   invalid_request: "That request was not valid. Please check it and try again.",
   forbidden_origin: "This request came from a different website, so it was blocked.",
+  upload_timeout: "The upload took too long. Please try again.",
+  busy: "The server is busy. Please try again in a minute.",
   internal: "Something went wrong on our side. Please try again.",
 };
 
