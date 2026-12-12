@@ -16,6 +16,10 @@ describe("limits", () => {
     expect(RAG.finalK).toBe(8);
     expect(RAG.cacheTtlSeconds.queryEmbedding).toBe(604_800);
   });
+  it("the servers' request timeout outlasts the longest upload body deadline", () => {
+    expect(LIMITS.http.requestTimeoutMs).toBeGreaterThan(LIMITS.upload.receiveMaxMs);
+    expect(LIMITS.upload.receiveMinMs).toBeLessThan(LIMITS.upload.receiveMaxMs);
+  });
   it("has a message for every error code", () => {
     for (const code of ErrorCodeSchema.options) expect(ERROR_MESSAGES[code].length).toBeGreaterThan(0);
   });

@@ -1,5 +1,6 @@
 import { createProviders, createSpendGuard, createTracer } from "@doc-chat/ai";
 import { createPool, migrate } from "@doc-chat/db";
+import { LIMITS } from "@doc-chat/shared";
 import { Redis } from "ioredis";
 import { pino } from "pino";
 import { createApp } from "./app.js";
@@ -44,10 +45,11 @@ const app = createApp(
 );
 
 const server = app.listen(config.PORT, () => log.info({ port: config.PORT }, "api listening"));
-// Explicit rather than Node's defaults: a whole request (a 25 MB upload included) must finish within 120 s, and the
-// headers within 30 s, so a slow client cannot hold a connection open. The upload route has its own 60 s body deadline.
-server.requestTimeout = 120_000;
-server.headersTimeout = 30_000;
+// Explicit rather than Node's defaults, so a slow client cannot hold a connection open: the headers within 30 s, and a
+// whole request within 210 s. That outlasts the upload route's own body deadline (60 to 180 s, by declared size), which
+// therefore decides first and answers with a plain error.
+server.requestTimeout = LIMITS.http.requestTimeoutMs;
+server.headersTimeout = LIMITS.http.headersTimeoutMs;
 
 let closing = false;
 async function shutdown(): Promise<void> {

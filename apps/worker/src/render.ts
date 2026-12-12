@@ -12,6 +12,7 @@ import { createApp } from "@doc-chat/api/app";
 import { createS3Store } from "@doc-chat/api/object-store";
 import { BACKGROUND_RETRY, createProviders, createSpendGuard, createTracer } from "@doc-chat/ai";
 import { assertRuntimeRoleIsolated, createPool, ensureRoles, migrate, withBootLock } from "@doc-chat/db";
+import { LIMITS } from "@doc-chat/shared";
 import { Redis } from "ioredis";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -100,9 +101,9 @@ export async function startRender(config: RenderConfig, log: Logger): Promise<Ru
       s.once("error", reject);
     });
     closers.push(() => closeServer(server));
-    // As in apps/api/src/server.ts: a whole request within 120 s, the headers within 30 s.
-    server.requestTimeout = 120_000;
-    server.headersTimeout = 30_000;
+    // As in apps/api/src/server.ts: longer than the upload body deadline, so that one decides first.
+    server.requestTimeout = LIMITS.http.requestTimeoutMs;
+    server.headersTimeout = LIMITS.http.headersTimeoutMs;
     const port = (server.address() as AddressInfo).port;
     log.info({ port }, "listening");
     return { port, stop: closeAll };

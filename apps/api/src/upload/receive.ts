@@ -16,9 +16,9 @@ const MAX_EXT_CHARS = 20;
 const FIELD = "file";
 // The deadline for the whole body grows with the declared size, from 60 s to 180 s for the 25 MB cap (a link of about
 // 1.1 Mbit/s still finishes). It is a deadline for the whole body, not an idle timer, so a client that drips bytes is
-// cut when it passes, and it never exceeds 180 s.
-const RECEIVE_MIN_MS = 60_000;
-const RECEIVE_MAX_MS = 180_000;
+// cut when it passes, and it never exceeds 180 s. The servers' requestTimeout (LIMITS.http) is longer than this.
+const RECEIVE_MIN_MS = LIMITS.upload.receiveMinMs;
+const RECEIVE_MAX_MS = LIMITS.upload.receiveMaxMs;
 
 export function receiveDeadlineMs(declaredBytes: number | undefined): number {
   if (declaredBytes === undefined || !Number.isFinite(declaredBytes) || declaredBytes < 0) return RECEIVE_MAX_MS;
