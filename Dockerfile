@@ -1,9 +1,9 @@
 # One recipe for the four runnable pieces: api, worker, web and migrate. Workspace packages ship TypeScript source,
 # so the api and worker run under tsx exactly as in development; only the web app has a build step.
-# Build one with: docker build --target api|worker|web|migrate .
-# Railway cannot pick a target, so the last stage, "deploy", is an alias for the one named by DEPLOY_TARGET (a service
-# variable there; Railway passes service variables as build arguments). Compose names its targets and never builds it.
-ARG DEPLOY_TARGET=web
+# Build one with: docker build --target api|worker|web|migrate|render .
+# Render builds without a target, so the last stage, "deploy", is an alias for the one named by DEPLOY_TARGET (default
+# render; Render also passes service variables as build arguments). Compose names its targets and never builds it.
+ARG DEPLOY_TARGET=render
 
 FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS base
 ENV PNPM_HOME=/pnpm CI=true
@@ -54,12 +54,13 @@ WORKDIR /repo/apps/worker
 CMD ["node", "--max-old-space-size=1024", "--import", "tsx", "src/main.ts"]
 
 # ---- web: Next builds at image build time; the API address for the /api rewrite is fixed then ----
-FROM base AS web-build
+FROM base AS web-src
 COPY --from=prune-web /repo/out/json/ .
 RUN pnpm install --frozen-lockfile
 COPY --from=prune-web /repo/out/full/ .
 # The web tsconfig extends the root one, which turbo prune leaves out.
 COPY tsconfig.base.json .
+FROM web-src AS web-build
 ARG API_URL=http://api:4000
 # The object store origin the signed PDF links point at, for the Content-Security-Policy (baked in at build).
 ARG S3_PUBLIC_ENDPOINT=
@@ -73,5 +74,17 @@ WORKDIR /repo/apps/web
 EXPOSE 3000
 CMD ["pnpm", "exec", "next", "start", "--port", "3000", "--hostname", "0.0.0.0"]
 
-# ---- deploy: whichever of api, worker or web DEPLOY_TARGET names (Railway builds this stage) ----
+# ---- render: website, API and ingest worker in one process, for Render's free plan (512 MB, 0.1 CPU) ----
+# The website is a static export the API serves (with the security headers next.config.ts sets in the web image).
+FROM web-src AS web-export
+ENV NEXT_OUTPUT=export NEXT_TELEMETRY_DISABLED=1
+RUN pnpm --filter @doc-chat/web build
+FROM worker AS render
+COPY --from=web-export --chown=node:node /repo/apps/web/out /repo/apps/web/out
+ENV STATIC_DIR=/repo/apps/web/out NODE_HEAP_MB=192
+EXPOSE 10000
+# sh -c so NODE_HEAP_MB (a service variable) sets the heap cap; exec so node receives SIGTERM directly.
+CMD ["sh", "-c", "exec node --max-old-space-size=${NODE_HEAP_MB} --import tsx src/render.ts"]
+
+# ---- deploy: whichever stage DEPLOY_TARGET names (the default build, as Render runs it) ----
 FROM ${DEPLOY_TARGET} AS deploy
