@@ -3,6 +3,7 @@ packages:
   - "packages/*"
   - "evals"
   - "e2e"
+  - "scripts"
 
 # One version of each shared tool across the repo. Packages refer to these as "catalog:".
 catalog:

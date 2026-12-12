@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { PDFDocument, StandardFonts, rgb, type PDFFont } from "@cantoo/pdf-lib";
 
 const OUT = fileURLToPath(new URL("../fixtures/contract.pdf", import.meta.url));
+const SMOKE_OUT = fileURLToPath(new URL("../fixtures/contract-1page.pdf", import.meta.url));
 
 const SECTIONS: { heading: string; paragraphs: string[] }[] = [
   {
@@ -101,35 +102,45 @@ function wrap(text: string, font: PDFFont, size: number, width: number): string[
   return lines;
 }
 
-const pdf = await PDFDocument.create();
-pdf.setTitle("Contract");
-const body = await pdf.embedFont(StandardFonts.Helvetica);
-const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
-const textWidth = PAGE.width - 2 * PAGE.margin;
+async function render(title: string, sections: typeof SECTIONS, out: string): Promise<void> {
+  const pdf = await PDFDocument.create();
+  pdf.setTitle(title);
+  const body = await pdf.embedFont(StandardFonts.Helvetica);
+  const bold = await pdf.embedFont(StandardFonts.HelveticaBold);
+  const textWidth = PAGE.width - 2 * PAGE.margin;
 
-let page = pdf.addPage([PAGE.width, PAGE.height]);
-let y = PAGE.height - PAGE.margin;
-const draw = (text: string, font: PDFFont, size: number, leading: number) => {
-  if (y - leading < PAGE.margin) {
-    page = pdf.addPage([PAGE.width, PAGE.height]);
-    y = PAGE.height - PAGE.margin;
-  }
-  y -= leading;
-  page.drawText(text, { x: PAGE.margin, y, size, font, color: rgb(0, 0, 0) });
-};
+  let page = pdf.addPage([PAGE.width, PAGE.height]);
+  let y = PAGE.height - PAGE.margin;
+  const draw = (text: string, font: PDFFont, size: number, leading: number) => {
+    if (y - leading < PAGE.margin) {
+      page = pdf.addPage([PAGE.width, PAGE.height]);
+      y = PAGE.height - PAGE.margin;
+    }
+    y -= leading;
+    page.drawText(text, { x: PAGE.margin, y, size, font, color: rgb(0, 0, 0) });
+  };
 
-draw("Contract", bold, 22, 34);
-draw("Services Agreement", body, 12, 26);
-for (const section of SECTIONS) {
-  // Keep a heading with the first lines of its text: never leave it alone at the bottom of a page.
-  if (y - (HEADING.leading + 3 * BODY.leading) < PAGE.margin) y = 0;
-  y -= 8;
-  draw(section.heading, bold, HEADING.size, HEADING.leading);
-  for (const paragraph of section.paragraphs) {
-    for (const line of wrap(paragraph, body, BODY.size, textWidth)) draw(line, body, BODY.size, BODY.leading);
-    y -= 6;
+  draw(title, bold, 22, 34);
+  draw("Services Agreement", body, 12, 26);
+  for (const section of sections) {
+    // Keep a heading with the first lines of its text: never leave it alone at the bottom of a page.
+    if (y - (HEADING.leading + 3 * BODY.leading) < PAGE.margin) y = 0;
+    y -= 8;
+    draw(section.heading, bold, HEADING.size, HEADING.leading);
+    for (const paragraph of section.paragraphs) {
+      for (const line of wrap(paragraph, body, BODY.size, textWidth)) draw(line, body, BODY.size, BODY.leading);
+      y -= 6;
+    }
   }
+
+  writeFileSync(out, await pdf.save());
+  console.log(`wrote ${out} (${pdf.getPageCount()} pages)`);
 }
 
-writeFileSync(OUT, await pdf.save());
-console.log(`wrote ${OUT} (${pdf.getPageCount()} pages)`);
+await render("Contract", SECTIONS, OUT);
+// The hosted smoke test (e2e/smoke.spec.ts) uploads this one-page extract, so a run reads one page with the real model.
+await render(
+  "Contract",
+  SECTIONS.filter((section) => section.heading === "Key terms" || section.heading === "9. Termination"),
+  SMOKE_OUT,
+);
