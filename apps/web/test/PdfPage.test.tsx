@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import { readFileSync } from "node:fs";
 import { useEffect, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import PdfPage from "@/components/source/PdfPage";
@@ -49,5 +50,15 @@ describe("PdfPage", () => {
   it("never lets document text become markup", () => {
     render(<PdfPage fileUrl="/f.pdf" page={3} quote="sixty days notice" />);
     expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("keeps the highlight translucent so the page text stays readable", () => {
+    render(<PdfPage fileUrl="/f.pdf" page={3} quote="sixty days notice" />);
+    const mark = document.querySelector("mark")!;
+    expect(mark.closest(".pdf-text")).not.toBeNull();
+    const css = readFileSync("app/globals.css", "utf8");
+    const rule = /\.pdf-text mark\s*{([^}]*)}/.exec(css)?.[1] ?? "";
+    expect(rule).toMatch(/background:\s*rgb\(250 204 21 \/ 0\.35\)/);
+    expect(rule).toMatch(/color:\s*transparent/);
   });
 });

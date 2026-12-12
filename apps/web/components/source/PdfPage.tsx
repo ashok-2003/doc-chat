@@ -36,8 +36,12 @@ export default function PdfPage({ fileUrl, page, quote }: { fileUrl: string; pag
     [matches],
   );
 
+  const scrollToMark = useCallback(() => {
+    box.current?.querySelector("mark")?.scrollIntoView?.({ block: "center", behavior: "auto" });
+  }, []);
+
   return (
-    <div ref={box}>
+    <div ref={box} className="pdf-text">
       {(failed || matches === null) && (
         <blockquote className="mb-3 rounded-md border-l-2 border-ai bg-surface p-3 text-sm">{quote}</blockquote>
       )}
@@ -56,6 +60,7 @@ export default function PdfPage({ fileUrl, page, quote }: { fileUrl: string; pag
             renderAnnotationLayer={false}
             onGetTextSuccess={onText}
             customTextRenderer={render}
+            onRenderTextLayerSuccess={scrollToMark}
           />
         </Document>
       )}
