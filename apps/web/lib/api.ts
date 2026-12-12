@@ -65,6 +65,11 @@ async function call(path: string, init: RequestInit = {}): Promise<Response> {
 
 const json = { "Content-Type": "application/json" };
 
+/** Who this browser is. The first call of a visit: it creates the anonymous user and sets the cookie. */
+export async function getMe(): Promise<{ userId: string }> {
+  return (await call("/api/me")).json();
+}
+
 export async function listDocuments(): Promise<{ documents: DocumentDto[]; usage: UsageSummary }> {
   return (await call("/api/documents")).json();
 }

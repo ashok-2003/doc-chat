@@ -1,14 +1,17 @@
 "use client";
 
 import { APP_NAME, type CitationDto } from "@doc-chat/shared";
+import { useQuery } from "@tanstack/react-query";
 import { FileText } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { ChatPane } from "@/components/chat/ChatPane";
 import { ConversationList } from "@/components/chat/ConversationList";
 import { DocumentsPane } from "@/components/documents/DocumentsPane";
 import { SourcePanel } from "@/components/source/SourcePanel";
 import { Button } from "@/components/ui/button";
+import { getMe } from "@/lib/api";
+import { loadFailureMessage } from "@/lib/errors";
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 
 const DESKTOP = "(min-width: 1024px)";
@@ -25,8 +28,36 @@ function useIsDesktop(): boolean {
   );
 }
 
+/**
+ * A first visit has no cookie, so every parallel request would create its own user. This asks `/api/me` once,
+ * and the rest of the app (every other query) is only mounted after it has answered and the cookie is set.
+ */
+function IdentityGate({ children }: { children: ReactNode }) {
+  const me = useQuery({ queryKey: ["me"], queryFn: getMe, staleTime: Infinity });
+  if (me.isSuccess) return children;
+  if (me.isError) {
+    return (
+      <div className="flex h-dvh flex-col items-center justify-center gap-3 p-6 text-center" role="alert">
+        <p>{loadFailureMessage(me.error, "We could not start your session. Please try again.")}</p>
+        <Button variant="outline" onClick={() => void me.refetch()}>
+          Try again
+        </Button>
+      </div>
+    );
+  }
+  return <div className="h-dvh" aria-busy="true" />;
+}
+
 /** Layout A: documents | chat | source. Below 1024 px the documents sit in a left sheet and the source in a bottom sheet. */
 export function Workspace() {
+  return (
+    <IdentityGate>
+      <WorkspaceLayout />
+    </IdentityGate>
+  );
+}
+
+function WorkspaceLayout() {
   const router = useRouter();
   const params = useSearchParams();
   const conversationId = params.get("c");

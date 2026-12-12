@@ -60,6 +60,7 @@ function setupFetch() {
     const url = String(input);
     const method = init?.method ?? "GET";
     const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
+    if (url === "/api/me") return json({ userId: "user-1" });
     if (url === "/api/documents") return json({ documents, usage: { documents: documents.length, bytes: 0 } });
     if (url === "/api/conversations" && method === "GET") return json({ conversations });
     if (url === "/api/conversations" && method === "POST") return json({ id: "conv-1" });
@@ -102,7 +103,7 @@ function renderApp() {
 }
 
 async function ask(question = "What is the fee?") {
-  await userEvent.type(screen.getByLabelText("Your question"), `${question}{Enter}`);
+  await userEvent.type(await screen.findByLabelText("Your question"), `${question}{Enter}`);
 }
 
 const progress = (message: string): SseEvent => ({ type: "progress", stage: "searching", message });
