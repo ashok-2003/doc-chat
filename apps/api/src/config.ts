@@ -26,6 +26,8 @@ const Base = z.object({
   AI_PROVIDER: z.enum(["gemini", "fake"]),
   GEMINI_API_KEY: z.string().min(1).optional(),
   VOYAGE_API_KEY: z.string().min(1).optional(),
+  /** "free": Google's free Gemini tier. Flash-Lite answers and reads pages, rate limits end a question with "AI busy". */
+  GEMINI_TIER: z.enum(["free", "paid"]).default("paid"),
   /** Endpoint put in signed file links, when the browser reaches the object store at another address than the API. */
   S3_PUBLIC_ENDPOINT: z.string().min(1).optional(),
   /**

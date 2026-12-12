@@ -1,17 +1,26 @@
-// `pnpm eval --config vector|hybrid|rerank|full [--limit n] [--yes]`: ingests the corpus once into the eval user, runs
-// every golden item through the pipeline with that config's stages, scores it, and writes
+// `pnpm eval --config vector|hybrid|rerank|full [--limit n] [--yes] [--resume [file]]`: ingests the corpus once into the
+// eval user, runs every golden item through the pipeline with that config's stages, scores it, and writes
 // evals/results/{config}-{date}.json (results/smoke/ for fake providers, which are never committed).
+//
+// Each item's result is appended to evals/results/partial/{config}-{date}.jsonl as it finishes. With GEMINI_TIER=free the
+// provider's daily quota can run out part-way: the run then stops cleanly with exit code 3 and keeps the partial file,
+// and `--resume` (the newest partial of the config, or a file) skips the items already done. See results/README.md.
 //
 // Caches are not wired and the spend guard is a no-op, so no demo pool is touched; every AI call is still written to
 // ai_usage under the eval user and counted into the cost printed at the end.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import {
+  BACKGROUND_RETRY,
   costOf,
   createProviders,
   MODELS,
+  QuotaExhaustedError,
+  RateLimitedError,
+  tierModels,
+  type GeminiTier,
   type OnUsage,
   type Providers,
   type SpendGuard,
@@ -34,6 +43,18 @@ import { RESULTS_DIR } from "./calibrate.js";
 import { ensureCorpus, EVAL_SMOKE_USER_ID, EVAL_USER_ID as EVAL_REAL_USER_ID } from "./corpus.js";
 import { fakeJudge, geminiJudge, type CorrectnessJudge } from "./judge.js";
 import { CONFIGS, injectionPass, relevance, summarize, type Config, type ItemResult, type RunFile } from "./metrics.js";
+import {
+  appendResult,
+  EXIT_QUOTA,
+  finishedResults,
+  latestPartial,
+  PARTIAL_DIR,
+  partialPath,
+  quotaStopMessage,
+  readPartial,
+  runItems,
+  startMessage,
+} from "./partial.js";
 import { load, loadCanaries, type GoldenItem } from "./schema.js";
 
 const OPTIONS: Record<Config, AskOptions> = {
@@ -50,17 +71,21 @@ type Env = {
   AI_PROVIDER: "gemini" | "fake";
   GEMINI_API_KEY?: string;
   VOYAGE_API_KEY?: string;
+  GEMINI_TIER: GeminiTier;
 };
 
-function readEnv(env: NodeJS.ProcessEnv): Env {
+export function readEnv(env: NodeJS.ProcessEnv): Env {
   const provider = env.AI_PROVIDER;
   if (provider !== "gemini" && provider !== "fake") throw new Error('AI_PROVIDER must be "gemini" or "fake".');
   if (!env.DATABASE_URL_RUNTIME) throw new Error("DATABASE_URL_RUNTIME is required.");
+  const tier = env.GEMINI_TIER || "paid";
+  if (tier !== "free" && tier !== "paid") throw new Error('GEMINI_TIER must be "free" or "paid".');
   if (provider === "gemini" && (!env.GEMINI_API_KEY || !env.VOYAGE_API_KEY))
     throw new Error("GEMINI_API_KEY and VOYAGE_API_KEY are required when AI_PROVIDER is gemini.");
   return {
     DATABASE_URL_RUNTIME: env.DATABASE_URL_RUNTIME,
     AI_PROVIDER: provider,
+    GEMINI_TIER: tier,
     ...(env.GEMINI_API_KEY ? { GEMINI_API_KEY: env.GEMINI_API_KEY } : {}),
     ...(env.VOYAGE_API_KEY ? { VOYAGE_API_KEY: env.VOYAGE_API_KEY } : {}),
   };
@@ -77,57 +102,72 @@ const unlimitedSpend = {
 
 /**
  * A rough cost of one run from list prices, for the confirmation before a real run: an answer of about 6k tokens in and
- * 600 out, two Flash-Lite judge calls, a rerank of the fused list, and the query embedding. First-run ingestion (page
- * reading) is extra and not included.
+ * 600 out (Flash, or Flash-Lite in the free tier), two Flash-Lite judge calls, a rerank of the fused list, and the query
+ * embedding. First-run ingestion (page reading) is extra and not included. The free tier does not bill: this is what the
+ * same run would cost at list prices.
  */
-export function estimateRunCostUsd(items: number): number {
+export function estimateRunCostUsd(items: number, tier: GeminiTier = "paid"): number {
   const perItem =
-    costOf(MODELS.flash, 6_000, 600) +
+    costOf(tierModels(tier).answer, 6_000, 600) +
     2 * costOf(MODELS.flashLite, 2_500, 120) +
     costOf(MODELS.rerank, 50 * 400, 0) +
     costOf(MODELS.embed, 40, 0);
   return items * perItem;
 }
 
-async function mapPool<T, R>(items: T[], n: number, fn: (item: T, i: number) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(n, items.length) }, async () => {
-      for (let i = next++; i < items.length; i = next++) out[i] = await fn(items[i]!, i);
-    }),
-  );
-  return out;
-}
-
 const answerText = (claims: { text: string }[]) => claims.map((c) => c.text).join(" ");
 
+/**
+ * Runs the eval. `resume`: true continues the newest partial file of the config, a string names one. Returns the process
+ * exit code: 0, or EXIT_QUOTA when the provider's daily quota ran out and the run stopped with its results kept.
+ */
 export async function runEval(o: {
   config: Config;
   limit?: number;
   yes: boolean;
+  resume?: string | true;
   env: NodeJS.ProcessEnv;
-}): Promise<void> {
+}): Promise<number> {
   const env = readEnv(o.env);
   const items = load().slice(0, o.limit);
   const canaries = loadCanaries();
   const opts = OPTIONS[o.config];
   const fake = env.AI_PROVIDER === "fake";
   const EVAL_USER_ID = fake ? EVAL_SMOKE_USER_ID : EVAL_REAL_USER_ID;
+  const tier = env.GEMINI_TIER;
 
   if (!fake) {
-    const estimate = estimateRunCostUsd(items.length);
+    const estimate = estimateRunCostUsd(items.length, tier);
+    console.log(startMessage(items.length, o.config, tier));
     console.log(
-      `Real run: ${items.length} items, config "${o.config}". Estimated cost about $${estimate.toFixed(2)} (list prices),`,
+      `Estimated cost about $${estimate.toFixed(2)} (list prices${tier === "free" ? "; the free tier does not bill" : ""}),`,
     );
     console.log(
       "plus first-run ingestion of the corpus (page reading of the scanned PDFs) if it is not in the database yet.",
     );
     if (!o.yes) {
       console.log("Nothing was run. Add --yes to proceed.");
-      return;
+      return 0;
     }
   }
+
+  // Where results go as items finish, and which items are already done.
+  const date = new Date().toISOString().slice(0, 10);
+  const partialDir = fake ? join(RESULTS_DIR, "smoke", "partial") : PARTIAL_DIR;
+  let partial = partialPath(o.config, date, partialDir);
+  if (o.resume !== undefined) {
+    const file = o.resume === true || o.resume === "" ? latestPartial(o.config, partialDir) : resolve(o.resume);
+    if (!file || !existsSync(file)) throw new Error(`No partial results to resume for config "${o.config}".`);
+    partial = file;
+  } else if (existsSync(partial)) {
+    rmSync(partial);
+    console.log("Starting fresh: an earlier partial file for today was discarded (use --resume to continue one).");
+  }
+  const finished = finishedResults(readPartial(partial));
+  if (o.resume !== undefined)
+    console.log(
+      `Resuming from ${partial}: ${items.filter((i) => finished.has(i.id)).length} of ${items.length} items are done.`,
+    );
 
   const pool = createPool(env.DATABASE_URL_RUNTIME, CONCURRENCY + 4);
   const spentByModel = new Map<string, number>();
@@ -141,12 +181,17 @@ export async function runEval(o: {
     tally(u);
     await withUser(pool, EVAL_USER_ID, (tx) => insertAiUsage(tx, u));
   };
+  // Nobody waits on an eval: transient 429s are waited out (the provider's retryDelay, up to 90 s a wait, about 6 attempts).
   const ai = (onUsage: OnUsage): Providers =>
-    createProviders(env, async (u) => {
-      tally(u);
-      await onUsage(u);
-    });
-  const probe = createProviders(env, record);
+    createProviders(
+      env,
+      async (u) => {
+        tally(u);
+        await onUsage(u);
+      },
+      BACKGROUND_RETRY,
+    );
+  const probe = createProviders(env, record, BACKGROUND_RETRY);
   const judgeCorrect: CorrectnessJudge = fake
     ? fakeJudge()
     : geminiJudge({ apiKey: env.GEMINI_API_KEY!, onUsage: record });
@@ -228,13 +273,17 @@ export async function runEval(o: {
           if (e.type === "done") missing = e.missing;
           if (e.type === "citation") cited.push({ quote: e.quote, versionId: e.versionId, contentHash: e.contentHash });
         };
-        const { status } = await ask(
-          { pool, ai, spend: unlimitedSpend },
+        const { status, busy } = await ask(
+          { pool, ai, spend: unlimitedSpend, tier },
           { userId: EVAL_USER_ID, conversationId, question: item.question, history: [], firstTurn: true },
           emit,
           new AbortController().signal,
           { ...opts }, // a new object: any non-default options bypass the caches
         );
+
+        // The provider refused the question: a spent daily quota stops the run; a rate limit that outlasted the retries
+        // is an error on this item only.
+        if (busy) throw busy.retryAt ? new QuotaExhaustedError(busy.retryAt) : new RateLimitedError(0);
 
         const evidenceQuotes = item.evidence.map((e) => normalizeForMatch(e.quote));
         const citations = await Promise.all(
@@ -287,6 +336,7 @@ export async function runEval(o: {
           latencyMs: Date.now() - started,
         };
       } catch (error) {
+        if (error instanceof QuotaExhaustedError) throw error; // not this item's failure: the run stops and can resume
         // Only the error's name: a database error's message can hold query parameters.
         console.warn(`  ${item.id} failed: ${error instanceof Error ? error.name : "unknown error"}`);
         result = {
@@ -310,13 +360,29 @@ export async function runEval(o: {
       return result;
     }
 
-    const results = await mapPool(items, CONCURRENCY, runItem);
-    const date = new Date().toISOString().slice(0, 10);
+    // The free tier's per-minute limits are low: items go one at a time there.
+    const { results, quota } = await runItems({
+      items,
+      finished,
+      concurrency: tier === "free" ? 1 : CONCURRENCY,
+      run: runItem,
+      record: (r) => appendResult(partial, r),
+    });
+    if (quota) {
+      console.log(`\n${quotaStopMessage(results.length, items.length, quota.retryAt)}`);
+      console.log(`Results so far are in ${partial}.`);
+      return EXIT_QUOTA;
+    }
     const run: RunFile = {
       config: o.config,
       date,
       provider: env.AI_PROVIDER,
-      models: { generator: MODELS.flash, judge: MODELS.flashLite, embedder: MODELS.embed, reranker: MODELS.rerank },
+      models: {
+        generator: tierModels(tier).answer,
+        judge: MODELS.flashLite,
+        embedder: MODELS.embed,
+        reranker: MODELS.rerank,
+      },
       gate: { abstainBelow: RAG.gate.abstainBelow, answerAbove: RAG.gate.answerAbove },
       costUsd: totalUsd,
       summary: summarize(results),
@@ -343,21 +409,41 @@ export async function runEval(o: {
       `Cost of this run: $${totalUsd.toFixed(4)} ${JSON.stringify(Object.fromEntries(spentByModel))}${fake ? " (fake providers)" : ""}`,
     );
     console.log(`Wrote ${path}${fake ? " (smoke output, not for commit)" : ""}`);
+    return 0;
   } finally {
     await pool.end();
   }
 }
 
 async function main(): Promise<void> {
+  // `--resume` alone means "the newest partial of this config"; `--resume file` names one. parseArgs wants a value for a
+  // string option, so a bare --resume is rewritten to `--resume=`.
+  const argv = process.argv
+    .slice(2)
+    .flatMap((arg, i, all) =>
+      arg === "--resume" && (i === all.length - 1 || all[i + 1]!.startsWith("--")) ? ["--resume="] : [arg],
+    );
   const { values } = parseArgs({
-    options: { config: { type: "string" }, limit: { type: "string" }, yes: { type: "boolean", default: false } },
+    args: argv,
+    options: {
+      config: { type: "string" },
+      limit: { type: "string" },
+      yes: { type: "boolean", default: false },
+      resume: { type: "string" },
+    },
   });
   const config = CONFIGS.find((c) => c === values.config);
   if (!config) throw new Error(`--config must be one of: ${CONFIGS.join(", ")}`);
   const limit = values.limit === undefined ? undefined : Number(values.limit);
   if (limit !== undefined && !(Number.isInteger(limit) && limit > 0))
     throw new Error("--limit must be a whole number.");
-  await runEval({ config, ...(limit !== undefined ? { limit } : {}), yes: values.yes, env: process.env });
+  process.exitCode = await runEval({
+    config,
+    ...(limit !== undefined ? { limit } : {}),
+    yes: values.yes,
+    ...(values.resume !== undefined ? { resume: values.resume === "" ? (true as const) : values.resume } : {}),
+    env: process.env,
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

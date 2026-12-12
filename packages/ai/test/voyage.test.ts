@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { RAG } from "@doc-chat/shared";
 import { afterEach, describe, expect, it } from "vitest";
-import { createVoyageReranker, costOf, type Usage } from "../src/index.js";
+import { RateLimitedError, createVoyageReranker, costOf, type Usage } from "../src/index.js";
 
 let server: Server | undefined;
 
@@ -86,6 +86,51 @@ describe("voyage reranker", () => {
     const r = createVoyageReranker({ apiKey: "k", onUsage: (u) => void usage.push(u), baseUrl });
     await expect(r.rerank("q", ["a"], 1)).rejects.toThrow(/429/);
     expect(usage).toEqual([]);
+  });
+
+  it("retries a 429 with backoff, then succeeds and meters once", async () => {
+    let calls = 0;
+    const baseUrl = await serve((_req, res) => {
+      calls++;
+      res.setHeader("content-type", "application/json");
+      if (calls < 3) {
+        res.statusCode = 429;
+        res.end("{}");
+        return;
+      }
+      res.end(JSON.stringify({ data: [{ index: 0, relevance_score: 0.5 }], usage: { total_tokens: 10 } }));
+    });
+    const sleeps: number[] = [];
+    const usage: Usage[] = [];
+    const r = createVoyageReranker({
+      apiKey: "k",
+      onUsage: (u) => void usage.push(u),
+      baseUrl,
+      retry: { maxAttempts: 4, maxDelayMs: 2_000, maxTotalWaitMs: 60_000, baseDelayMs: 500 },
+      retryEnv: { sleep: async (ms) => void sleeps.push(ms), random: () => 1 },
+    });
+    expect(await r.rerank("q", ["a"], 1)).toEqual([{ index: 0, score: 0.5 }]);
+    expect(calls).toBe(3);
+    expect(sleeps).toEqual([500, 1_000]);
+    expect(usage).toHaveLength(1);
+  });
+
+  it("honours Retry-After on a 429, and gives up with RateLimitedError when the policy is spent", async () => {
+    const baseUrl = await serve((_req, res) => {
+      res.statusCode = 429;
+      res.setHeader("retry-after", "1");
+      res.end("{}");
+    });
+    const sleeps: number[] = [];
+    const r = createVoyageReranker({
+      apiKey: "k",
+      onUsage: () => {},
+      baseUrl,
+      retry: { maxAttempts: 3, maxDelayMs: 2_000, maxTotalWaitMs: 10_000, baseDelayMs: 100 },
+      retryEnv: { sleep: async (ms) => void sleeps.push(ms) },
+    });
+    await expect(r.rerank("q", ["a"], 1)).rejects.toBeInstanceOf(RateLimitedError);
+    expect(sleeps).toEqual([1_000, 1_000]);
   });
 
   it("stops when the caller aborts", async () => {

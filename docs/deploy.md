@@ -152,7 +152,8 @@ Postgres and Redis services (Railway's templates use `PGDATABASE`, `PGPORT`, `RE
 | `COOKIE_SECRET`                                                                     | 32+ random characters (`openssl rand -hex 32`); also keys the cache hashes                                                           | you generate it; changing it logs every visitor out                                                                                                    |
 | `APP_ORIGIN`                                                                        | `https://<web-domain>`                                                                                                               | the web service's public address (step 5.4)                                                                                                            |
 | `AI_PROVIDER`                                                                       | `gemini`                                                                                                                             | fixed                                                                                                                                                  |
-| `GEMINI_API_KEY`                                                                    | `<gemini-key>`                                                                                                                       | Google AI Studio, **paid tier** key                                                                                                                    |
+| `GEMINI_API_KEY`                                                                    | `<gemini-key>`                                                                                                                       | Google AI Studio, **paid tier** key (a free-tier key only with `GEMINI_TIER=free`, below)                                                              |
+| `GEMINI_TIER`                                                                       | `paid`                                                                                                                               | optional; `free` for a demo on Google's free tier (see "Running on the free Gemini tier" below)                                                        |
 | `VOYAGE_API_KEY`                                                                    | `<voyage-key>`                                                                                                                       | Voyage dashboard                                                                                                                                       |
 | `CLIENT_IP_HEADER`                                                                  | see section 7: leave unset until the probe passes, then `x-real-ip`                                                                  |                                                                                                                                                        |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`                   | `<langfuse-...>`; optional                                                                                                           | tracing is off unless both keys are set; the worker takes the same three                                                                               |
@@ -160,15 +161,37 @@ Postgres and Redis services (Railway's templates use `PGDATABASE`, `PGPORT`, `RE
 
 **worker** (private, no port)
 
-| Variable                                                                            | Value                   | Source                                        |
-| ----------------------------------------------------------------------------------- | ----------------------- | --------------------------------------------- |
-| `DEPLOY_TARGET`                                                                     | `worker`                | fixed                                         |
-| `NODE_ENV`                                                                          | `production`            | fixed                                         |
-| `DATABASE_URL_RUNTIME`                                                              | as api                  |                                               |
-| `DATABASE_URL_MIGRATOR`                                                             | as api's `MIGRATOR_URL` | the worker's pg-boss connects as the migrator |
-| `REDIS_URL`, `S3_*`, `AI_PROVIDER`, `GEMINI_API_KEY`, `VOYAGE_API_KEY`, `LOG_LEVEL` | as api                  |                                               |
+| Variable                                                                                           | Value                   | Source                                        |
+| -------------------------------------------------------------------------------------------------- | ----------------------- | --------------------------------------------- |
+| `DEPLOY_TARGET`                                                                                    | `worker`                | fixed                                         |
+| `NODE_ENV`                                                                                         | `production`            | fixed                                         |
+| `DATABASE_URL_RUNTIME`                                                                             | as api                  |                                               |
+| `DATABASE_URL_MIGRATOR`                                                                            | as api's `MIGRATOR_URL` | the worker's pg-boss connects as the migrator |
+| `REDIS_URL`, `S3_*`, `AI_PROVIDER`, `GEMINI_API_KEY`, `VOYAGE_API_KEY`, `GEMINI_TIER`, `LOG_LEVEL` | as api                  |                                               |
 
 Tip: Railway shared variables or "Raw Editor" avoid pasting the same values three times; the values still must never leave Railway.
+
+### Running on the free Gemini tier (`GEMINI_TIER=free`)
+
+Set `GEMINI_TIER=free` on **api** and **worker** (the same value on both) to run on Google's free Gemini tier and a Voyage
+account without a card. Limits measured on AI Studio's rate-limit page (free tier): `gemini-3.8-flash` 5 requests a minute and
+20 a day, `gemini-3.5-flash-lite` 15 a minute and 500 a day, `gemini-embedding-2` 100 a minute, 30K tokens a minute and
+1,000 a day; the daily quotas reset at midnight Pacific time. Voyage without a card may allow as little as 3 requests and
+10K tokens a minute. What the mode changes:
+
+- Flash-Lite writes the answers and reads scanned pages, at minimal thinking (Flash takes 11 to 35 s to a first token and
+  allows 20 answers a day). Usage is metered and spend is reserved at Flash-Lite prices.
+- A per-minute or token-rate 429 is waited out (the api for about 8 s at most, the worker for up to 90 s a wait, about 6
+  tries). A per-day quota is never retried: the question ends with the `ai_busy` error (HTTP 429, `Retry-After`; on an open
+  answer stream, an error event with the same code) and a plain message. The api then refuses new questions with that 429
+  until the quota opens again (08:00 UTC), without calling Google.
+- A per-day quota during an ingest pauses the document like a spent reading budget (`waiting_budget`, searchable for the
+  pages read so far) and resumes at 08:00 UTC.
+- Embedding requests are capped at about 20K estimated tokens each, sent one after another.
+- The web shows a notice near the upload area, because on the free tier Google may use uploaded content to improve its
+  products.
+- A Flash-Lite page read is cached apart from a Flash read (the parser version includes the model), so switching the tier
+  re-reads pages rather than mixing them.
 
 ## 5. Deploy
 

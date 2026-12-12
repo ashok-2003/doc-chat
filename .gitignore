@@ -13,3 +13,5 @@ playwright-report/
 
 # Eval smoke output (fake providers) is never committed
 evals/results/smoke/
+# Eval progress while a run waits for the daily free quota (resumed with --resume)
+evals/results/partial/

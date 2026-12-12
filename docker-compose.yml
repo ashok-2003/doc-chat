@@ -16,6 +16,7 @@ x-app-env: &app-env
   S3_SECRET_ACCESS_KEY: minio-dev-secret
   NODE_ENV: development
   AI_PROVIDER: ${AI_PROVIDER:-fake}
+  GEMINI_TIER: ${GEMINI_TIER:-paid}
   GEMINI_API_KEY: ${GEMINI_API_KEY:-}
   VOYAGE_API_KEY: ${VOYAGE_API_KEY:-}
   LOG_LEVEL: ${LOG_LEVEL:-info}

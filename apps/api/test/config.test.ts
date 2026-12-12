@@ -35,6 +35,13 @@ describe("loadConfig", () => {
     expect(c.DATABASE_URL_MIGRATOR).toBeUndefined();
   });
 
+  it("GEMINI_TIER is paid unless set to free; anything else is refused", () => {
+    expect(loadConfig(valid as NodeJS.ProcessEnv).GEMINI_TIER).toBe("paid");
+    expect(loadConfig({ ...valid, GEMINI_TIER: "" } as NodeJS.ProcessEnv).GEMINI_TIER).toBe("paid");
+    expect(loadConfig({ ...valid, GEMINI_TIER: "free" } as NodeJS.ProcessEnv).GEMINI_TIER).toBe("free");
+    expect(failure({ ...valid, GEMINI_TIER: "gold" })).toContain("GEMINI_TIER");
+  });
+
   it("a missing variable exits 1, naming only the variable, never a value", () => {
     const rest: Record<string, string> = { ...valid };
     delete rest.REDIS_URL;

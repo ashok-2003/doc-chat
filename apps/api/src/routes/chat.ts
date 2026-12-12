@@ -11,7 +11,14 @@ import {
   saveUserMessage,
   withUser,
 } from "@doc-chat/db";
-import { AskRequestSchema, ERROR_MESSAGES, LIMITS, RAG, type MessageDto } from "@doc-chat/shared";
+import {
+  AI_BUSY_TOMORROW_MESSAGE,
+  AskRequestSchema,
+  ERROR_MESSAGES,
+  LIMITS,
+  RAG,
+  type MessageDto,
+} from "@doc-chat/shared";
 import { Router, type Request, type RequestHandler } from "express";
 import type { Logger } from "pino";
 import { z } from "zod";
@@ -58,6 +65,10 @@ const errorFields = (error: unknown) => {
 export function chatRouter(deps: AppDeps, requireUser: RequestHandler, log: Logger): Router {
   const router = Router();
   const caches = createCaches(deps.redis, deps.config.COOKIE_SECRET, (code) => log.warn({ code }, "cache error"));
+  // When the provider's daily quota is used up, no question can be answered until it opens again: new questions get an
+  // HTTP 429 before anything is saved or streamed, and no call is made to find that out again. Kept in memory: each
+  // process learns it from its first refused question.
+  let aiPausedUntilMs = 0;
 
   router.post("/", requireUser, async (req, res) => {
     const { title } = CreateConversationSchema.parse(req.body ?? {});
@@ -81,6 +92,8 @@ export function chatRouter(deps: AppDeps, requireUser: RequestHandler, log: Logg
   router.post(ASK_PATH, requireUser, async (req, res) => {
     const id = conversationIdOf(req);
     const body = AskRequestSchema.parse(req.body);
+    const pausedForMs = aiPausedUntilMs - Date.now();
+    if (pausedForMs > 0) throw new HttpError(429, "ai_busy", pausedForMs / 1000, AI_BUSY_TOMORROW_MESSAGE);
     // The question is saved before it is answered, with the history read just before it.
     const history = await withUser(deps.pool, req.userId, async (tx) => {
       if (!(await conversationExists(tx, id))) return null;
@@ -97,7 +110,7 @@ export function chatRouter(deps: AppDeps, requireUser: RequestHandler, log: Logg
     const started = performance.now();
     try {
       const result = await ask(
-        { ...deps, caches },
+        { ...deps, caches, tier: deps.config.GEMINI_TIER },
         {
           userId: req.userId,
           conversationId: id,
@@ -109,6 +122,7 @@ export function chatRouter(deps: AppDeps, requireUser: RequestHandler, log: Logg
         stream.send,
         abort.signal,
       );
+      if (result.busy?.retryAt) aiPausedUntilMs = result.busy.retryAt.getTime();
       log.info(
         {
           conversationId: id,

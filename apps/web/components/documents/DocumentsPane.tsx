@@ -8,6 +8,7 @@ import { deleteDocument, uploadVersion } from "@/lib/api";
 import { loadFailureMessage, retryMessage } from "@/lib/errors";
 import { DOCUMENTS_KEY, useDocuments } from "@/lib/use-documents";
 import { DocumentCard } from "./DocumentCard";
+import { FreeTierNotice } from "@/components/usage/FreeTierNotice";
 import { UsagePanel } from "@/components/usage/UsagePanel";
 import { UploadButton } from "./UploadButton";
 
@@ -50,6 +51,10 @@ export function DocumentsPane() {
         </h2>
         {!empty && <UploadButton usage={usage} />}
       </header>
+
+      <div className="px-4 pb-3 empty:hidden">
+        <FreeTierNotice />
+      </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-4">
         {isPending && <p className="text-sm text-ink-muted">Loading your documents...</p>}

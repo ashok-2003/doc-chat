@@ -21,6 +21,8 @@ export const RAG = {
   history: { messages: 6, tokens: 1_000 },
   chunk: { minTokens: 300, maxTokens: 500, tableMaxTokens: 900, hardMaxTokens: 8_192 },
   embedBatch: 100,
+  /** Free tier: Gemini embeddings take 30K tokens a minute, so one request is capped at about this many (estimated). */
+  embedBatchMaxTokens: 20_000,
   embedDims: 1536,
   newVersionMatch: 0.6,
   minQuoteChars: 8,
