@@ -19,6 +19,8 @@ import { openSse } from "../chat/sse.js";
 import type { AppDeps } from "../deps.js";
 import { HttpError } from "../errors.js";
 
+/** The ask route's path; app.ts matches on it to apply the ask limits, so the two cannot drift apart. */
+export const ASK_PATH = "/:id/ask";
 const DEFAULT_TITLE = "New chat";
 const CreateConversationSchema = z.object({ title: z.string().trim().max(LIMITS.chat.maxQuestionChars).optional() });
 const Id = z.uuid();
@@ -72,7 +74,7 @@ export function chatRouter(deps: AppDeps, requireUser: RequestHandler, log: Logg
     res.json({ messages });
   });
 
-  router.post("/:id/ask", requireUser, async (req, res) => {
+  router.post(ASK_PATH, requireUser, async (req, res) => {
     const id = conversationIdOf(req);
     const body = AskRequestSchema.parse(req.body);
     // The question is saved before it is answered, with the history read just before it.

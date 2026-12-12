@@ -7,7 +7,7 @@ import { errorHandler } from "./errors.js";
 import { requireUser as createRequireUser } from "./identity.js";
 import { chain, createLimits, onlyWhen } from "./limits/middleware.js";
 import { originCheck } from "./origin-check.js";
-import { chatRouter } from "./routes/chat.js";
+import { ASK_PATH, chatRouter } from "./routes/chat.js";
 import { documentsRouter } from "./routes/documents.js";
 import { healthRouter } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
@@ -35,9 +35,9 @@ export function createApp(deps: AppDeps, log = pino({ level: process.env.LOG_LEV
     limits.perUser,
   );
   const isUpload = (req: express.Request) => req.method === "POST";
-  const isAsk = (req: express.Request) => req.method === "POST" && req.route?.path === "/:id/ask";
+  const isAsk = (req: express.Request) => req.method === "POST" && req.route?.path === ASK_PATH;
   app.use("/api/me", requireUser, meRouter);
-  app.use("/api/usage", usageRouter(deps, requireUser));
+  app.use("/api/usage", usageRouter(deps, requireUser, log));
   // These routers put requireUser on each route, so an unknown path under them mints no user.
   app.use("/api/conversations", chatRouter(deps, chain(requireUser, onlyWhen(isAsk, limits.ask)), log));
   app.use("/api/sources", sourceRouter(deps, requireUser));

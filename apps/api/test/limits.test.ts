@@ -8,7 +8,10 @@ import { Redis } from "ioredis";
 import request from "supertest";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { inject } from "vitest";
+import { EventEmitter } from "node:events";
+import pino from "pino";
 import { acquireSlot } from "../src/limits/concurrency.js";
+import { createLimits } from "../src/limits/middleware.js";
 import { slidingWindow } from "../src/limits/sliding-window.js";
 import { tokenBucket } from "../src/limits/token-bucket.js";
 import { buildTestApp } from "./helpers.js";
@@ -52,6 +55,32 @@ describe("primitives", () => {
     expect(again).not.toBeNull();
     expect(await acquireSlot(redis, k, 1, 120, 4_000)).toBeNull();
     expect(await acquireSlot(redis, k, 1, 120, 3_000 + 121_000)).not.toBeNull(); // the leaked one expired
+  });
+});
+
+describe("ask slot", () => {
+  const redis = new Redis(inject("redisUrl"));
+  afterAll(() => redis.disconnect());
+
+  it("is freed when the client left while the slot was being taken", async () => {
+    const userId = `slot-leak-${Math.random()}`;
+    let leaveNow!: () => void;
+    // A slow acquire: the "client" disconnects (close already fired) before acquireSlot returns.
+    const slowAcquire: typeof acquireSlot = async (...args) => {
+      const release = await acquireSlot(...args);
+      await new Promise<void>((r) => (leaveNow = r));
+      return release;
+    };
+    const limits = createLimits(redis, pino({ level: "silent" }), { acquire: slowAcquire });
+    const res = Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false });
+    const next = vi.fn();
+    limits.ask({ userId } as never, res as never, next);
+    await vi.waitFor(() => expect(leaveNow).toBeTypeOf("function"));
+    res.destroyed = true;
+    res.emit("close"); // fires before the listeners exist, so nothing hears it
+    leaveNow();
+    await vi.waitFor(() => expect(next).toHaveBeenCalled());
+    await vi.waitFor(async () => expect(await redis.zcard(`slot:ask:${userId}`)).toBe(0));
   });
 });
 

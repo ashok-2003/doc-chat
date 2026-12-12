@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { Redis } from "ioredis";
 
+export const MINUTE = 60;
+export const HOUR = 3600;
+
 // A log of request times in a sorted set: allows `max` calls in any `window` seconds. `now` is an argument (ms) so
 // tests can use a fake clock. A refused call is not logged. Retry-After is when the oldest logged call leaves the window.
 const SLIDE = `

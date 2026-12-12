@@ -10,7 +10,7 @@ import type { Limiter } from "./upload/limiter.js";
 export type AiFactory = (onUsage: OnUsage) => Providers;
 
 /** Upload tuning; production uses the defaults, tests inject small values. */
-export type UploadOptions = { limiter?: Limiter; receiveTimeoutMs?: number };
+export type UploadOptions = { limiter?: Limiter; receiveTimeoutMs?: number; tmpRoot?: string };
 
 export type AppDeps = {
   upload?: UploadOptions;

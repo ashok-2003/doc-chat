@@ -4,11 +4,8 @@ import type { Request, RequestHandler, Response } from "express";
 import type { Logger } from "pino";
 import { HttpError } from "../errors.js";
 import { acquireSlot } from "./concurrency.js";
-import { slidingWindow } from "./sliding-window.js";
+import { HOUR, MINUTE, slidingWindow } from "./sliding-window.js";
 import { tokenBucket } from "./token-bucket.js";
-
-const MINUTE = 60;
-const HOUR = 3600;
 
 /** A check throws HttpError(429) to refuse; it returns to allow. */
 type Check<A extends unknown[] = [Request]> = (...args: A) => Promise<void>;
@@ -43,7 +40,8 @@ export const onlyWhen =
   (req, res, next) =>
     when(req) ? handler(req, res, next) : next();
 
-export function createLimits(redis: Redis, log: Logger) {
+export function createLimits(redis: Redis, log: Logger, opts: { acquire?: typeof acquireSlot } = {}) {
+  const acquire = opts.acquire ?? acquireSlot;
   // If Redis is down every check fails OPEN (the error code is logged): the windows only shield capacity, and the
   // spend guard still caps the money, so an outage must not take the whole demo down with it.
   const failOpen =
@@ -97,7 +95,7 @@ export function createLimits(redis: Redis, log: Logger) {
   // One answer at a time per user, then the 5-burst bucket. The slot goes first so a refused second answer costs no
   // token; it is released on the RESPONSE's "close"/"finish" (the request's "close" fires before a handler attaches).
   const ask = failOpen("ask", async (req: Request, res: Response) => {
-    const release = await acquireSlot(
+    const release = await acquire(
       redis,
       `slot:ask:${req.userId}`,
       LIMITS.user.maxStreams,
@@ -109,6 +107,11 @@ export function createLimits(redis: Redis, log: Logger) {
     };
     res.once("close", free);
     res.once("finish", free);
+    // The client may have left while the slot was being taken: its "close" has already fired and will not again.
+    if (res.destroyed || res.writableEnded) {
+      free();
+      return;
+    }
     try {
       const r = await tokenBucket(redis, `rl:ask:${req.userId}`, LIMITS.chat.burst, LIMITS.chat.refillSeconds);
       if (!r.ok) throw refuse("questions", r.retryAfter);
