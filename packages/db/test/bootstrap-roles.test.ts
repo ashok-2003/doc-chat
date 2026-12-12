@@ -144,3 +144,90 @@ describe("ensureRoles without CREATEROLE", () => {
     }
   }, 180_000);
 });
+
+describe("ensureRoles for a Render-shaped admin (not a superuser)", () => {
+  let db: Awaited<ReturnType<typeof startBareDatabase>>;
+  let renderUrl: string;
+  let trusted: boolean | undefined;
+
+  beforeAll(async () => {
+    db = await startBareDatabase();
+    await asUser(db.adminUrl, async (c) => {
+      await c.query("create role render_admin login password 'render-admin-pw' createrole createdb");
+      await c.query("create database render_db owner render_admin");
+      trusted = (await c.query("select trusted from pg_available_extension_versions where name = 'vector'")).rows[0]
+        ?.trusted;
+    });
+    const url = new URL(db.adminUrl);
+    url.pathname = "/render_db";
+    url.username = "render_admin";
+    url.password = "render-admin-pw";
+    renderUrl = url.toString();
+    const superUrl = new URL(db.adminUrl);
+    superUrl.pathname = "/render_db";
+    // Not a trusted extension: Render lets its user create it, which a plain container cannot show, so create it here.
+    if (!trusted) await asUser(superUrl.toString(), (c) => c.query("create extension if not exists vector"));
+  }, 180_000);
+  afterAll(async () => {
+    await db?.stop();
+  });
+
+  it("works, twice, and the migrator can migrate; the runtime role is isolated and reads under RLS", async () => {
+    await ensureRoles(renderUrl, SEED_A);
+    const urls = await ensureRoles(renderUrl, SEED_A);
+    await migrate(urls.migratorUrl);
+    await asUser(urls.runtimeUrl, (c) => c.query("select count(*) from documents"));
+    await assertRuntimeRoleIsolated(urls.runtimeUrl);
+    await asUser(urls.runtimeUrl, async (c) => {
+      await expect(c.query("create table public.nope (id int)")).rejects.toMatchObject({ code: "42501" });
+    });
+    await asUser(renderUrl, async (c) => {
+      const owner = await c.query(
+        "select pg_get_userbyid(datdba) as owner, has_database_privilege('public', datname, 'TEMPORARY') as pub from pg_database where datname = current_database()",
+      );
+      expect(owner.rows[0].owner).toBe("app_migrator");
+      const temp = await c.query(
+        "select (select count(*) from aclexplode(datacl) a where a.grantee = 0 and a.privilege_type = 'TEMPORARY')::int as n from pg_database where datname = current_database()",
+      );
+      expect(temp.rows[0].n).toBe(0);
+      // the runtime role is never a member of the migrator or of the admin
+      const members = await c.query(
+        "select count(*)::int as n from pg_auth_members m join pg_roles r on r.oid = m.member where r.rolname = 'app_runtime'",
+      );
+      expect(members.rows[0].n).toBe(0);
+    });
+  });
+
+  it("two concurrent calls both succeed", async () => {
+    const [x, y] = await Promise.all([ensureRoles(renderUrl, SEED_B), ensureRoles(renderUrl, SEED_B)]);
+    expect(x).toEqual(y);
+    await asUser(x.migratorUrl, (c) => c.query("select 1"));
+  });
+
+  it("names the role and attribute when a non-superuser admin cannot fix them", async () => {
+    await asUser(db.adminUrl, (c) => c.query("alter role app_runtime bypassrls"));
+    try {
+      const error = await ensureRoles(renderUrl, SEED_A).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(RoleBootstrapError);
+      expect((error as Error).message).toMatch(/app_runtime.*BYPASSRLS/);
+    } finally {
+      await asUser(db.adminUrl, (c) => c.query("alter role app_runtime nobypassrls"));
+    }
+  });
+
+  it("a failing step other than CREATE ROLE reports its label and SQLSTATE, not a refused CREATE ROLE", async () => {
+    // an admin with CREATEROLE that does not own the database cannot hand it over
+    await asUser(db.adminUrl, async (c) => {
+      await c.query("create role other_admin login password 'other-admin-pw' createrole");
+    });
+    const url = new URL(renderUrl);
+    url.username = "other_admin";
+    url.password = "other-admin-pw";
+    const error = await ensureRoles(url.toString(), SEED_A).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(RoleBootstrapError);
+    const message = (error as Error).message;
+    expect(message).not.toContain("CREATE ROLE was refused");
+    expect(message).toMatch(/SQLSTATE 42501|SQLSTATE 42/);
+    expect(message).not.toContain("other-admin-pw");
+  });
+});

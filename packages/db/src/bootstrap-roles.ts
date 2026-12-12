@@ -21,6 +21,11 @@ export interface PlanInput {
   migratorPassword?: string | undefined;
   runtimePassword?: string | undefined;
   rotatePasswords?: boolean;
+  /**
+   * Whether the admin is a superuser (default true: the hosted script). A non-superuser admin (Render's database user)
+   * cannot change SUPERUSER or BYPASSRLS, and must be made a member of app_migrator before it can hand the database over.
+   */
+  adminIsSuper?: boolean;
 }
 
 const MIN_PASSWORD = 16;
@@ -47,6 +52,7 @@ function passwordFor(role: "app_migrator" | "app_runtime", value: string | undef
 /** The statements that bring a database to the state docker/postgres-init/10-roles.sql creates locally. */
 export function planBootstrap(input: PlanInput): Step[] {
   const db = quoteIdent(input.database);
+  const adminIsSuper = input.adminIsSuper ?? true;
   const steps: Step[] = [];
 
   for (const [role, password] of [
@@ -61,8 +67,21 @@ export function planBootstrap(input: PlanInput): Step[] {
       });
       continue;
     }
-    if (!found.rolcanlogin || found.rolbypassrls || found.rolsuper)
-      steps.push({ label: `fix attributes of ${role}`, sql: `ALTER ROLE ${role} LOGIN NOBYPASSRLS NOSUPERUSER` });
+    if (adminIsSuper) {
+      if (!found.rolcanlogin || found.rolbypassrls || found.rolsuper)
+        steps.push({ label: `fix attributes of ${role}`, sql: `ALTER ROLE ${role} LOGIN NOBYPASSRLS NOSUPERUSER` });
+    } else {
+      // A non-superuser cannot touch these attributes, not even to clear them: say which one is wrong instead.
+      for (const [bad, name] of [
+        [found.rolsuper, "SUPERUSER"],
+        [found.rolbypassrls, "BYPASSRLS"],
+      ] as const)
+        if (bad)
+          throw new RoleBootstrapError(
+            `Role ${role} has ${name}, and the database's admin user is not a superuser, so it cannot clear it`,
+          );
+      if (!found.rolcanlogin) steps.push({ label: `fix attributes of ${role}`, sql: `ALTER ROLE ${role} LOGIN` });
+    }
     if (input.rotatePasswords)
       steps.push({
         label: `rotate password of ${role}`,
@@ -70,6 +89,19 @@ export function planBootstrap(input: PlanInput): Step[] {
       });
   }
 
+  steps.push(
+    // pgvector is not a trusted extension, so the admin creates it; migrations only use it. Before the owner changes:
+    // after it, a non-superuser admin is no longer the owner.
+    { label: "extension vector", sql: "CREATE EXTENSION IF NOT EXISTS vector" },
+    // Temp tables outlive a transaction on a pooled connection; nobody gets to create them.
+    { label: "no temp tables", sql: `REVOKE TEMPORARY ON DATABASE ${db} FROM PUBLIC` },
+  );
+  if (!adminIsSuper)
+    steps.push({
+      label: "admin can act as app_migrator",
+      // Needed for ALTER DATABASE ... OWNER TO and ALTER DEFAULT PRIVILEGES FOR ROLE. Only the admin, never app_runtime.
+      sql: "GRANT app_migrator TO CURRENT_USER WITH INHERIT TRUE, SET TRUE",
+    });
   steps.push(
     // The migrator owns the database, and so (Postgres 15+) the public schema.
     { label: "database owner is app_migrator", sql: `ALTER DATABASE ${db} OWNER TO app_migrator` },
@@ -82,10 +114,6 @@ export function planBootstrap(input: PlanInput): Step[] {
       label: "default sequence privileges for app_runtime",
       sql: "ALTER DEFAULT PRIVILEGES FOR ROLE app_migrator IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO app_runtime",
     },
-    // Temp tables outlive a transaction on a pooled connection; nobody gets to create them.
-    { label: "no temp tables", sql: `REVOKE TEMPORARY ON DATABASE ${db} FROM PUBLIC` },
-    // pgvector is not a trusted extension, so the admin creates it; migrations only use it.
-    { label: "extension vector", sql: "CREATE EXTENSION IF NOT EXISTS vector" },
   );
   return steps;
 }
@@ -133,24 +161,32 @@ export async function ensureRoles(
   await client.connect();
   try {
     await client.query("BEGIN");
+    let current = "set up";
     try {
       await client.query("SELECT pg_advisory_xact_lock($1)", [ADVISORY_LOCK_KEY]);
       const { rows: db } = await client.query<{ name: string }>("SELECT current_database() AS name");
       const { rows: existing } = await client.query<ExistingRole>(
         "SELECT rolname, rolcanlogin, rolbypassrls, rolsuper FROM pg_roles WHERE rolname IN ('app_migrator', 'app_runtime')",
       );
+      const { rows: me } = await client.query<{ rolsuper: boolean }>(
+        "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+      );
       const plan = planBootstrap({
+        adminIsSuper: me[0]?.rolsuper ?? false,
         database: db[0]!.name,
         existing,
         migratorPassword,
         runtimePassword,
         rotatePasswords: true,
       });
-      for (const step of plan) await client.query(step.sql);
+      for (const step of plan) {
+        current = step.label;
+        await client.query(step.sql);
+      }
       await client.query("COMMIT");
     } catch (error) {
       await client.query("ROLLBACK").catch(() => {});
-      throw explain(error);
+      throw explain(error, current);
     }
   } finally {
     await client.end().catch(() => {});
@@ -161,18 +197,19 @@ export async function ensureRoles(
   };
 }
 
-/** A database error becomes a RoleBootstrapError naming the cause by its code; the text of the error is dropped. */
-function explain(error: unknown): Error {
-  const code = (error as { code?: unknown } | null)?.code;
-  if (code === "42501")
-    return new RoleBootstrapError(
-      "CREATE ROLE was refused for the database's admin user: it lacks the privilege (insufficient_privilege, 42501) to create roles, " +
-        "set up their grants or create the vector extension",
-    );
+/**
+ * A database error becomes a RoleBootstrapError naming the step and the SQLSTATE; the text of the error is dropped.
+ * Step labels are fixed strings, so nothing secret reaches the message.
+ */
+function explain(error: unknown, step: string): Error {
   if (error instanceof RoleBootstrapError) return error;
-  return new RoleBootstrapError(
-    `Role bootstrap failed (${typeof code === "string" ? `Postgres ${code}` : error instanceof Error ? error.name : "unknown error"})`,
-  );
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === "42501" && step.startsWith("create role"))
+    return new RoleBootstrapError(
+      "CREATE ROLE was refused for the database's admin user: it lacks the privilege (insufficient_privilege, 42501) to create roles",
+    );
+  const cause = typeof code === "string" ? `SQLSTATE ${code}` : error instanceof Error ? error.name : "unknown error";
+  return new RoleBootstrapError(`Role bootstrap failed at step "${step}" (${cause})`);
 }
 
 /**
