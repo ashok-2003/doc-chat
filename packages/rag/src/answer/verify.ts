@@ -10,6 +10,10 @@ export type VerifiedClaim = {
 
 const isDigit = (c: string | undefined): boolean => c !== undefined && c >= "0" && c <= "9";
 
+/** What may follow a number as part of it: a magnitude word, a percent sign, or a -/ joined digit group. */
+const NUMBER_SUFFIX =
+  /^(?:\s*(?:lakhs?|lacs?|crores?|लाख|करोड़|करोड|thousand|million|billion|mn|bn|k)(?![\p{L}\p{M}])|\s*%|[-/]\d)/iu;
+
 /** True when the match [start, end) of `hay` begins or ends in the middle of a number. */
 function cutsNumber(hay: string, start: number, end: number): boolean {
   const first = hay[start];
@@ -21,6 +25,7 @@ function cutsNumber(hay: string, start: number, end: number): boolean {
   if (isDigit(last)) {
     const next = hay[end];
     if (isDigit(next) || ((next === "." || next === ",") && isDigit(hay[end + 1]))) return true;
+    if (NUMBER_SUFFIX.test(hay.slice(end))) return true;
   }
   return false;
 }

@@ -29,6 +29,7 @@ export function AnswerMessage({
       <div className="border-l-2 border-ai pl-4">
         <p className="text-[15px] font-medium">Not in your documents</p>
         {m.missing && <p className="mt-1 text-sm text-ink-muted">{m.missing}</p>}
+        <PartlyNote notes={m.partlySearchable} />
       </div>
     );
   }
@@ -57,5 +58,16 @@ export function AnswerMessage({
         </p>
       )}
     </div>
+  );
+}
+
+/** Which documents are only partly read, so "not in your documents" is not taken for "not in the file". */
+function PartlyNote({ notes }: { notes: MessageDto["partlySearchable"] }) {
+  if (notes.length === 0) return null;
+  return (
+    <p className="mt-1 text-sm text-ink-muted">
+      Only part of some documents is searchable yet:{" "}
+      {notes.map((n) => `${n.title} (${n.searchablePages} of ${n.totalPages} pages)`).join(", ")}.
+    </p>
   );
 }

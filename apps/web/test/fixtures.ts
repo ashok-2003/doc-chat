@@ -61,6 +61,7 @@ export function msg(text: string, over: Partial<MessageDto> = {}): MessageDto {
     text: null,
     claims: [{ text, citations: [1] }],
     missing: null,
+    partlySearchable: [],
     citations: [cite(1)],
     replaced: null,
     createdAt: "2026-12-12T00:00:00Z",

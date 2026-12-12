@@ -48,7 +48,9 @@ import {
   mmr,
   newBoundary,
   normalizeForMatch,
+  sanitizeMissing,
   verifyClaim,
+  wrapContext,
   type Candidate,
   type ContextUnit,
   type RawClaim,
@@ -325,7 +327,10 @@ async function askTraced(
 
   /** The judge's verdict, or null when it failed or ran past RAG.judgeTimeoutMs. */
   async function judge(hits: Candidate[]): Promise<{ sufficient: boolean; missing: string } | null> {
-    const context = hits.map((h) => h.content).join("\n\n");
+    const context = wrapContext(
+      hits.map((h) => h.content),
+      newBoundary(),
+    );
     const estimate = costOf(MODELS.flashLite, promptTokens(judgePrompt(query, context)), MAX_OUTPUT.small);
     return charged("judge", estimate, async () => {
       try {
@@ -363,8 +368,9 @@ async function askTraced(
     }
     // Status follows what was verified: no claim left is insufficient whatever the model said; verified claims under
     // a model status of partial or insufficient are a partial answer.
-    if (answer.claims.length === 0) return { status: "insufficient", missing: ending.missing };
-    return { status: ending.status === "answered" ? "answered" : "partial", missing: ending.missing };
+    const missing = sanitizeMissing(ending.missing, question);
+    if (answer.claims.length === 0) return { status: "insufficient", missing };
+    return { status: ending.status === "answered" ? "answered" : "partial", missing };
   }
 
   // What retrieval searches for: the question as asked, or on a follow-up its standalone rewrite. It is never shown,
@@ -474,7 +480,7 @@ async function askTraced(
     const pre = caches
       ? await withUser(pool, userId, async (tx) => ({
           rev: await getCorpusRev(tx),
-          partly: await partlySearchable(tx),
+          partly: await partlySearchable(tx, documentIds),
         }))
       : null;
     if (pre && i.firstTurn) {
@@ -533,7 +539,7 @@ async function askTraced(
             mode: opts.mode,
             limit: RAG.fusedK,
           }),
-          partly: await partlySearchable(tx),
+          partly: await partlySearchable(tx, documentIds),
         }));
         // hybridSearch fuses its lists in SQL and reports only the fused list, so that is what is counted here.
         s.set({ fused: out.candidates.length, exactIdsInQuery: exactIds.length, partlySearchable: out.partly.length });
@@ -585,7 +591,8 @@ async function askTraced(
         s.set({ sufficient: out ? out.sufficient : null, noVerdict: out === null });
         return out;
       });
-      if (verdict && !verdict.sufficient) return { status: "insufficient", missing: verdict.missing.trim() || null };
+      if (verdict && !verdict.sufficient)
+        return { status: "insufficient", missing: sanitizeMissing(verdict.missing, question) };
     }
     signal.throwIfAborted();
 
@@ -654,6 +661,7 @@ async function askTraced(
         status: outcome.status,
         claims: answer.claims,
         missing: outcome.missing,
+        partlySearchable: partly,
         citations: answer.citations,
       }),
     );

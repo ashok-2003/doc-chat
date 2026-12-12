@@ -24,6 +24,11 @@ function pagesLine(unit: ContextUnit): string | null {
   return start === end ? `page: ${start}` : `pages: ${start}–${end}`;
 }
 
+/** Plain context text for a prompt that is not the answer prompt (the judge), inside the same random boundary. */
+export function wrapContext(texts: string[], boundary: string): string {
+  return texts.map((t, i) => `<<SOURCE S${i + 1} ${boundary}>>\n${t}\n<<END S${i + 1} ${boundary}>>`).join("\n\n");
+}
+
 function renderUnit(unit: ContextUnit, boundary: string): string {
   const lines = [`<<SOURCE ${unit.ref} ${boundary}>>`, `title: ${unit.hit.title}`];
   const pages = pagesLine(unit);

@@ -35,12 +35,19 @@ const MIME: Record<FileKind, string> = {
   md: "text/markdown",
 };
 
+const PROCESSING_RETRY_AFTER_SECONDS = 30;
 const Id = z.uuid();
 const DecisionBody = z.object({ action: z.enum(["replace", "separate"]) }).strict();
 
 /** Maps what the database layer throws to what the visitor sees; anything else stays a 500. */
 function toHttpError(error: unknown): unknown {
-  if (error instanceof QuotaError) return new HttpError(422, error.code);
+  // A full processing slot is a rate limit that frees itself: ingest of a document takes seconds to a few minutes, so
+  // 30 s is a fair time to ask again without hammering. The other quotas stay 422: waiting does not clear them.
+  if (error instanceof QuotaError) {
+    return error.code === "too_many_processing"
+      ? new HttpError(429, error.code, PROCESSING_RETRY_AFTER_SECONDS)
+      : new HttpError(422, error.code);
+  }
   if (error instanceof DuplicateError) {
     return new HttpError(409, "duplicate_file", undefined, `Already uploaded as ${error.title} v${error.versionNo}.`);
   }

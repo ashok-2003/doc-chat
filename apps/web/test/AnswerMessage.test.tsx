@@ -35,6 +35,20 @@ describe("AnswerMessage", () => {
     expect(screen.getByText("the parking policy")).toBeInTheDocument();
   });
 
+  it("names partly searchable documents under 'Not in your documents', from the stored message (M3)", () => {
+    render(
+      <AnswerMessage
+        m={msg("x", {
+          status: "insufficient",
+          claims: [],
+          citations: [],
+          partlySearchable: [{ title: "Acme MSA", searchablePages: 180, totalPages: 300 }],
+        })}
+      />,
+    );
+    expect(screen.getByText(/Acme MSA \(180 of 300 pages\)/)).toBeInTheDocument();
+  });
+
   it("shows a partial answer with what is missing", () => {
     render(<AnswerMessage m={msg("Q3 revenue was 4.2 Cr.", { status: "partial", missing: "the Q3 profit margin" })} />);
     expect(screen.getByText("Q3 revenue was 4.2 Cr.")).toBeInTheDocument();

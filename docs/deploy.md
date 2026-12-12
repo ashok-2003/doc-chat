@@ -26,7 +26,9 @@ Everything here is a placeholder (`<...>`): real values go into Railway's Variab
 - **The `$5/day` AI budget is not an environment variable.** It is fixed in code (`packages/shared/src/limits.ts`,
   `LIMITS.budget`: $4 reading pool, $1 chat pool, enforced by `packages/ai/src/spend-guard.ts`). Nothing to set. To change
   it, change the constants and redeploy. Also set a spend cap in the Google AI Studio / Voyage dashboards as a second layer.
-- Langfuse is in the spec but not wired in the code yet, so there are no Langfuse variables to set.
+- **Langfuse tracing is optional.** The api and worker read `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and (optional)
+  `LANGFUSE_BASE_URL` from the environment; with either key missing, tracing is off and nothing is sent. Traces hold
+  counts, timings and ids, never document text or questions. If you use it, set the three on both `api` and `worker`.
 
 ## 1. Cloudflare R2 bucket (private)
 
@@ -60,7 +62,25 @@ Everything here is a placeholder (`<...>`): real values go into Railway's Variab
 - `S3_PUBLIC_ENDPOINT`: leave **unset**. The browser reaches R2 at the same address as the api, and presigned URLs only
   work on the S3 domain, not on a custom domain
   ([presigned URLs](https://developers.cloudflare.com/r2/api/s3/presigned-urls/)). The app signs path-style
-  (`forcePathStyle`), which R2 accepts.
+  (`forcePathStyle`), which R2 accepts. The **web** service is different: set `S3_PUBLIC_ENDPOINT` there to the same
+  value as `S3_ENDPOINT`, because the web image builds its Content-Security-Policy from it (`connect-src`, so the
+  browser may fetch signed PDFs). It is read at build time like `API_URL`; changing it needs a rebuild.
+
+## 1b. Voyage: opt out of data retention (before the first real upload)
+
+Doc Chat sends document text to Voyage to embed and rerank it (spec §16). By default Voyage may store inputs and use them
+to improve its models. For Voyage-hosted API endpoints you can opt out, which gives zero-day retention: inputs are
+processed and discarded, and are not used for training
+([Voyage FAQ](https://docs.voyageai.com/docs/faq)).
+
+1. In the Voyage dashboard, add a payment method (the opt-out needs one) and sign in as an organization **Admin**.
+2. Sidebar, Organization, **Terms of Service**. Scroll to the bottom and switch the slider from **Opted In** to
+   **Opted Out**.
+3. Create the API key in that same organization. The dashboard cannot undo the opt-out; opting back in needs an email to
+   Voyage.
+
+Voyage still keeps limited operational records (organization id, timestamps, model, usage, status, errors), never the
+request inputs or outputs. Anything sent before the opt-out date can be deleted on request.
 
 ## 2. Railway project and the five services
 
@@ -111,30 +131,32 @@ Postgres and Redis services (Railway's templates use `PGDATABASE`, `PGPORT`, `RE
 
 **web** (public)
 
-| Variable        | Value                              | Source                                                                                                       |
-| --------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `DEPLOY_TARGET` | `web`                              | fixed                                                                                                        |
-| `API_URL`       | `http://api.railway.internal:4000` | fixed. Read at **build** time (Next bakes the `/api` rewrite), so changing it needs a rebuild, not a restart |
-| `PORT`          | `3000`                             | fixed; tells Railway's edge which port to route to                                                           |
+| Variable             | Value                                           | Source                                                                                                       |
+| -------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `DEPLOY_TARGET`      | `web`                                           | fixed                                                                                                        |
+| `API_URL`            | `http://api.railway.internal:4000`              | fixed. Read at **build** time (Next bakes the `/api` rewrite), so changing it needs a rebuild, not a restart |
+| `PORT`               | `3000`                                          | fixed; tells Railway's edge which port to route to                                                           |
+| `S3_PUBLIC_ENDPOINT` | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` | same as the api's `S3_ENDPOINT`. Read at **build** time (Content-Security-Policy `connect-src`)              |
 
 **api** (private)
 
-| Variable                                                                            | Value                                                                                                                                | Source                                                                                                                                |
-| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `DEPLOY_TARGET`                                                                     | `api`                                                                                                                                | fixed                                                                                                                                 |
-| `NODE_ENV`                                                                          | `production`                                                                                                                         | fixed. The image defaults to `development`; this makes the cookie `Secure` and refuses `AI_PROVIDER=fake`                             |
-| `PORT`                                                                              | `4000`                                                                                                                               | fixed                                                                                                                                 |
-| `DATABASE_URL_RUNTIME`                                                              | `postgresql://app_runtime:<APP_RUNTIME_PASSWORD>@${{Postgres.RAILWAY_PRIVATE_DOMAIN}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}` | password from section 3                                                                                                               |
-| `MIGRATOR_URL`                                                                      | same, with `app_migrator:<APP_MIGRATOR_PASSWORD>`                                                                                    | used only by the pre-deploy command. Do **not** set `DATABASE_URL_MIGRATOR` on the api: its presence makes the server migrate at boot |
-| `REDIS_URL`                                                                         | `${{Redis.REDIS_URL}}`                                                                                                               | Railway Redis                                                                                                                         |
-| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | from section 1.4                                                                                                                     | R2                                                                                                                                    |
-| `COOKIE_SECRET`                                                                     | 32+ random characters (`openssl rand -hex 32`)                                                                                       | you generate it; changing it logs every visitor out                                                                                   |
-| `APP_ORIGIN`                                                                        | `https://<web-domain>`                                                                                                               | the web service's public address (step 5.4)                                                                                           |
-| `AI_PROVIDER`                                                                       | `gemini`                                                                                                                             | fixed                                                                                                                                 |
-| `GEMINI_API_KEY`                                                                    | `<gemini-key>`                                                                                                                       | Google AI Studio, **paid tier** key                                                                                                   |
-| `VOYAGE_API_KEY`                                                                    | `<voyage-key>`                                                                                                                       | Voyage dashboard                                                                                                                      |
-| `CLIENT_IP_HEADER`                                                                  | see section 7: leave unset until the probe passes, then `x-real-ip`                                                                  |                                                                                                                                       |
-| `LOG_LEVEL`                                                                         | `info`                                                                                                                               | optional                                                                                                                              |
+| Variable                                                                            | Value                                                                                                                                | Source                                                                                                                                                 |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `DEPLOY_TARGET`                                                                     | `api`                                                                                                                                | fixed                                                                                                                                                  |
+| `NODE_ENV`                                                                          | `production`                                                                                                                         | fixed. The image defaults to `production` (local compose overrides it with `development`); it makes the cookie `Secure` and refuses `AI_PROVIDER=fake` |
+| `PORT`                                                                              | `4000`                                                                                                                               | fixed                                                                                                                                                  |
+| `DATABASE_URL_RUNTIME`                                                              | `postgresql://app_runtime:<APP_RUNTIME_PASSWORD>@${{Postgres.RAILWAY_PRIVATE_DOMAIN}}:${{Postgres.PGPORT}}/${{Postgres.PGDATABASE}}` | password from section 3                                                                                                                                |
+| `MIGRATOR_URL`                                                                      | same, with `app_migrator:<APP_MIGRATOR_PASSWORD>`                                                                                    | used only by the pre-deploy command. Do **not** set `DATABASE_URL_MIGRATOR` on the api: its presence makes the server migrate at boot                  |
+| `REDIS_URL`                                                                         | `${{Redis.REDIS_URL}}`                                                                                                               | Railway Redis                                                                                                                                          |
+| `S3_ENDPOINT`, `S3_REGION`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | from section 1.4                                                                                                                     | R2                                                                                                                                                     |
+| `COOKIE_SECRET`                                                                     | 32+ random characters (`openssl rand -hex 32`); also keys the cache hashes                                                           | you generate it; changing it logs every visitor out                                                                                                    |
+| `APP_ORIGIN`                                                                        | `https://<web-domain>`                                                                                                               | the web service's public address (step 5.4)                                                                                                            |
+| `AI_PROVIDER`                                                                       | `gemini`                                                                                                                             | fixed                                                                                                                                                  |
+| `GEMINI_API_KEY`                                                                    | `<gemini-key>`                                                                                                                       | Google AI Studio, **paid tier** key                                                                                                                    |
+| `VOYAGE_API_KEY`                                                                    | `<voyage-key>`                                                                                                                       | Voyage dashboard                                                                                                                                       |
+| `CLIENT_IP_HEADER`                                                                  | see section 7: leave unset until the probe passes, then `x-real-ip`                                                                  |                                                                                                                                                        |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL`                   | `<langfuse-...>`; optional                                                                                                           | tracing is off unless both keys are set; the worker takes the same three                                                                               |
+| `LOG_LEVEL`                                                                         | `info`                                                                                                                               | optional                                                                                                                                               |
 
 **worker** (private, no port)
 

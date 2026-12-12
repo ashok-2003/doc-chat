@@ -63,7 +63,13 @@ async function question(
   const seeded = await seedUser(pool);
   const events: SseEvent[] = [];
   const result = await ask(
-    { pool, ai: fakeAi(o.score, o.claims), spend, caches: createCaches(redis), tracer },
+    {
+      pool,
+      ai: fakeAi(o.score, o.claims),
+      spend,
+      caches: createCaches(redis, "test-cache-secret-test-cache-secret"),
+      tracer,
+    },
     {
       userId: seeded.userId,
       conversationId: seeded.conversationId,

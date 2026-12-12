@@ -57,7 +57,7 @@ const errorFields = (error: unknown) => {
 
 export function chatRouter(deps: AppDeps, requireUser: RequestHandler, log: Logger): Router {
   const router = Router();
-  const caches = createCaches(deps.redis, (code) => log.warn({ code }, "cache error"));
+  const caches = createCaches(deps.redis, deps.config.COOKIE_SECRET, (code) => log.warn({ code }, "cache error"));
 
   router.post("/", requireUser, async (req, res) => {
     const { title } = CreateConversationSchema.parse(req.body ?? {});
