@@ -15,6 +15,7 @@ import {
   judgePrompt,
   MAX_OUTPUT,
   MODELS,
+  rewritePrompt,
   type ChatTurn,
   type OnUsage,
   type UsageKind,
@@ -253,7 +254,7 @@ export async function ask(
     let ranked: { index: number; score: number }[];
     try {
       ranked = await withDeadline(
-        (s) => providers.reranker.rerank(question, docs, RAG.rerankKeep, s),
+        (s) => providers.reranker.rerank(query, docs, RAG.rerankKeep, s),
         signal,
         RAG.rerankTimeoutMs,
       );
@@ -272,10 +273,10 @@ export async function ask(
   /** The judge's verdict, or null when it failed or ran past RAG.judgeTimeoutMs. */
   async function judge(hits: Candidate[]): Promise<{ sufficient: boolean; missing: string } | null> {
     const context = hits.map((h) => h.content).join("\n\n");
-    const estimate = costOf(MODELS.flashLite, promptTokens(judgePrompt(question, context)), MAX_OUTPUT.small);
+    const estimate = costOf(MODELS.flashLite, promptTokens(judgePrompt(query, context)), MAX_OUTPUT.small);
     return charged("judge", estimate, async () => {
       try {
-        return await withDeadline(() => providers.judge.sufficiency(question, context), signal, RAG.judgeTimeoutMs);
+        return await withDeadline(() => providers.judge.sufficiency(query, context), signal, RAG.judgeTimeoutMs);
       } catch {
         signal.throwIfAborted();
         // No verdict: go on to the answer. Nothing unverified can come of it, since every claim is still checked.
@@ -313,7 +314,33 @@ export async function ask(
     return { status: ending.status === "answered" ? "answered" : "partial", missing: ending.missing };
   }
 
-  const keyFor = (rev: number): RetrievalKey => ({ userId, rev, question, documentIds: documentIds ?? [] });
+  // What retrieval searches for: the question as asked, or on a follow-up its standalone rewrite. It is never shown,
+  // saved or put in a prompt for the answer; the user's own words stay the question everywhere else.
+  let query = question;
+  const keyFor = (rev: number): RetrievalKey => ({ userId, rev, question: query, documentIds: documentIds ?? [] });
+
+  /**
+   * A follow-up as a question that stands alone, from the last RAG.history.messages turns. On a rewriter error or
+   * after RAG.rewriteTimeoutMs the question as asked is used. A spent chat budget is not an error to swallow.
+   */
+  async function standalone(): Promise<string> {
+    const turns = i.history.slice(-RAG.history.messages);
+    if (turns.length === 0) return question;
+    const estimate = costOf(MODELS.flashLite, promptTokens(rewritePrompt(turns, question)), MAX_OUTPUT.small);
+    return charged("rewrite", estimate, async () => {
+      try {
+        const out = await withDeadline(
+          () => providers.rewriter.standalone(turns, question),
+          signal,
+          RAG.rewriteTimeoutMs,
+        );
+        return out.replace(/\s+/g, " ").trim().slice(0, RAG.rewriteMaxChars) || question;
+      } catch {
+        signal.throwIfAborted();
+        return question;
+      }
+    });
+  }
 
   /**
    * Copies a cached answer into this conversation, or returns null (and drops the entry when it is no longer sound).
@@ -407,24 +434,25 @@ export async function ask(
     }
     await spend.assertChatTokens(userId);
     if (!(pre && i.firstTurn)) emit({ type: "progress", stage: "searching", message: searchingMessage(documentIds) });
+    if (!i.firstTurn) query = await standalone();
 
     let ranked: Candidate[] | null = pre ? await cachedRetrieval(keyFor(pre.rev)) : null;
     let revUsed = pre?.rev ?? 0;
     if (ranked) {
       partly = pre!.partly;
     } else {
-      let embedding = await caches?.queryEmbedding.get(userId, question, providers.embedder.model);
+      let embedding = await caches?.queryEmbedding.get(userId, query, providers.embedder.model);
       if (!embedding) {
-        embedding = await providers.embedder.embedQuery(question);
-        await caches?.queryEmbedding.set(userId, question, providers.embedder.model, embedding);
+        embedding = await providers.embedder.embedQuery(query);
+        await caches?.queryEmbedding.set(userId, query, providers.embedder.model, embedding);
       }
       signal.throwIfAborted();
       const found = await withUser(pool, userId, async (tx) => ({
         rev: caches ? await getCorpusRev(tx) : 0,
         candidates: await hybridSearch(tx, {
           embedding,
-          text: question,
-          exactIds: extractExactIds(question),
+          text: query,
+          exactIds: extractExactIds(query),
           embedModel: providers.embedder.model,
           documentIds,
           mode: opts.mode,

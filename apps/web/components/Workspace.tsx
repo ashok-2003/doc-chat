@@ -5,6 +5,7 @@ import { FileText } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState, useSyncExternalStore } from "react";
 import { ChatPane } from "@/components/chat/ChatPane";
+import { ConversationList } from "@/components/chat/ConversationList";
 import { DocumentsPane } from "@/components/documents/DocumentsPane";
 import { SourcePanel } from "@/components/source/SourcePanel";
 import { Button } from "@/components/ui/button";
@@ -41,18 +42,31 @@ export function Workspace() {
       <main className="flex min-w-0 flex-1 flex-col">
         <header className="flex items-center justify-between gap-2 border-b px-4 py-3 md:px-8">
           <h1 className="font-title text-2xl leading-8 font-medium tracking-tight">{APP_NAME}</h1>
-          <Sheet>
-            <SheetTrigger asChild>
-              <Button variant="outline" size="sm" className="lg:hidden">
-                <FileText /> Documents
-              </Button>
-            </SheetTrigger>
-            <SheetContent side="left" className="bg-surface">
-              <SheetTitle className="sr-only">Your documents</SheetTitle>
-              <SheetDescription className="sr-only">Upload, review and delete your documents.</SheetDescription>
-              <DocumentsPane />
-            </SheetContent>
-          </Sheet>
+          <div className="flex items-center gap-2">
+            <ConversationList
+              activeId={conversationId}
+              onNew={() => {
+                setSource(null);
+                router.replace("/", { scroll: false });
+              }}
+              onSelect={(id) => {
+                setSource(null);
+                router.replace(`/?c=${encodeURIComponent(id)}`, { scroll: false });
+              }}
+            />
+            <Sheet>
+              <SheetTrigger asChild>
+                <Button variant="outline" size="sm" className="lg:hidden">
+                  <FileText /> Documents
+                </Button>
+              </SheetTrigger>
+              <SheetContent side="left" className="bg-surface">
+                <SheetTitle className="sr-only">Your documents</SheetTitle>
+                <SheetDescription className="sr-only">Upload, review and delete your documents.</SheetDescription>
+                <DocumentsPane />
+              </SheetContent>
+            </Sheet>
+          </div>
         </header>
         <div className="min-h-0 flex-1">
           <ChatPane

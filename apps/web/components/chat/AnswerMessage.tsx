@@ -1,14 +1,18 @@
 import type { CitationDto, MessageDto } from "@doc-chat/shared";
 import { ClaimText } from "./ClaimText";
+import { PastAnswerNotice } from "./PastAnswerNotice";
 
 export function AnswerMessage({
   m,
   onCite,
+  onAskAgain,
   streaming = false,
   progress = null,
 }: {
   m: MessageDto;
   onCite?: (c: CitationDto) => void;
+  /** Re-asks the question this answer was for; offered on an answer whose sources were replaced. */
+  onAskAgain?: () => void;
   streaming?: boolean;
   progress?: string | null;
 }) {
@@ -31,7 +35,7 @@ export function AnswerMessage({
 
   return (
     <div className="border-l-2 border-ai pl-4">
-      {m.replaced && <p className="mb-2 text-xs text-ink-muted">Based on v{m.replaced.versionNo}, since replaced</p>}
+      {m.replaced && <PastAnswerNotice versionNo={m.replaced.versionNo} onAskAgain={onAskAgain} />}
       {!hasClaims && streaming && progress && <p className="text-sm text-ink-muted">{progress}</p>}
       {!hasClaims && !streaming && m.text && <p className="text-[15px] whitespace-pre-wrap">{m.text}</p>}
       <div className="flex flex-col gap-2">
@@ -40,7 +44,7 @@ export function AnswerMessage({
             key={i}
             text={claim.text}
             citations={claim.citations.flatMap((n) => byN.get(n) ?? [])}
-            onCite={onCite}
+            onCite={m.replaced ? undefined : onCite}
           />
         ))}
       </div>

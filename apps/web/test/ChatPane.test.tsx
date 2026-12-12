@@ -5,7 +5,7 @@ import { ERROR_MESSAGES, type MessageDto, type SseEvent } from "@doc-chat/shared
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Workspace } from "@/components/Workspace";
-import { cite, msg } from "./fixtures";
+import { cite, doc, msg } from "./fixtures";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 
@@ -51,15 +51,20 @@ const push = (e: SseEvent) => pusher?.(e);
 const close = () => closer?.();
 let stored: MessageDto[];
 let messageFetches: number;
+let documents: ReturnType<typeof doc>[];
+let conversations: { id: string; title: string; createdAt: string }[];
+let askBodies: { question: string; documentIds?: string[] }[];
 
 function setupFetch() {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = String(input);
     const method = init?.method ?? "GET";
     const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
-    if (url === "/api/documents") return json({ documents: [], usage: { documents: 0, bytes: 0 } });
+    if (url === "/api/documents") return json({ documents, usage: { documents: documents.length, bytes: 0 } });
+    if (url === "/api/conversations" && method === "GET") return json({ conversations });
     if (url === "/api/conversations" && method === "POST") return json({ id: "conv-1" });
     if (url.endsWith("/ask")) {
+      askBodies.push(JSON.parse(String(init?.body)));
       const body = new ReadableStream<Uint8Array>({
         start(c) {
           pusher = (e) => c.enqueue(frame(e));
@@ -125,6 +130,9 @@ beforeEach(() => {
   closer = undefined;
   stored = [];
   messageFetches = 0;
+  documents = [];
+  conversations = [];
+  askBodies = [];
   replace.mockClear();
   vi.mocked(toast.error).mockReset();
   Object.defineProperty(window, "matchMedia", {
@@ -235,5 +243,70 @@ describe("streamed answers", () => {
     await waitFor(() => expect(signal).toBeDefined());
     view.unmount();
     expect(signal?.aborted).toBe(true);
+  });
+});
+
+describe("conversations", () => {
+  const chat = (id: string, title: string) => ({ id, title, createdAt: "2026-12-12T00:00:00Z" });
+
+  it("lists chats newest first, opens one, and starts a new chat", async () => {
+    conversations = [chat("c2", "What is the fee?"), chat("c1", "Notice period")];
+    nav.search = "c=c1";
+    renderApp();
+    await userEvent.click(await screen.findByRole("button", { name: /Chats/ }));
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((i) => i.textContent)).toEqual(["What is the fee?", "Notice period"]);
+    await userEvent.click(items[0]!);
+    expect(replace).toHaveBeenCalledWith("/?c=c2", { scroll: false });
+
+    await userEvent.click(screen.getByRole("button", { name: /New chat/ }));
+    expect(replace).toHaveBeenLastCalledWith("/", { scroll: false });
+  });
+
+  it("Ask again re-asks the original question in the same chat", async () => {
+    stored = [
+      msg("", { id: "q", role: "user", text: "What is the notice period?", claims: [], citations: [] }),
+      msg("Notice is 30 days.", { id: "a", replaced: { versionNo: 1 }, citations: [cite(1, { available: false })] }),
+    ];
+    nav.search = "c=conv-1";
+    renderApp();
+    expect(await screen.findByText("Based on v1, since replaced")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Ask again" }));
+    await waitFor(() => expect(askBodies).toHaveLength(1));
+    expect(askBodies[0]!.question).toBe("What is the notice period?");
+    const calls = vi.mocked(fetch).mock.calls.map((c) => `${c[1]?.method ?? "GET"} ${String(c[0])}`);
+    expect(calls).toContain("POST /api/conversations/conv-1/ask");
+    expect(calls).not.toContain("POST /api/conversations"); // no new conversation was created
+    close();
+  });
+
+  it("the Ask about filter lists only ready documents and sends the selection; none selected means all", async () => {
+    documents = [
+      doc("ready", {}, { id: "v-a" }),
+      { ...doc("indexing"), id: "doc-2", title: "Draft.pdf", active: null },
+      { ...doc("ready"), id: "doc-3", title: "Handbook.pdf" },
+    ];
+    renderApp();
+    const trigger = await screen.findByRole("button", { name: /All documents/ });
+    expect(screen.getByText("Ask about:")).toBeInTheDocument();
+    await userEvent.click(trigger);
+    const boxes = await screen.findAllByRole("menuitemcheckbox");
+    expect(boxes.map((b) => b.textContent)).toEqual(["Acme_MSA.pdf", "Handbook.pdf"]);
+    await userEvent.click(boxes[1]!);
+    await userEvent.keyboard("{Escape}");
+    await ask("Leave?");
+    await waitFor(() => expect(askBodies).toHaveLength(1));
+    expect(askBodies[0]!.documentIds).toEqual(["doc-3"]);
+    close();
+  });
+
+  it("sends an empty selection when no document is chosen", async () => {
+    documents = [doc("ready")];
+    renderApp();
+    await screen.findByRole("button", { name: /All documents/ });
+    await ask("Anything?");
+    await waitFor(() => expect(askBodies).toHaveLength(1));
+    expect(askBodies[0]!.documentIds).toEqual([]);
+    close();
   });
 });

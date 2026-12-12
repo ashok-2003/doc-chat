@@ -6,8 +6,11 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ask, createConversation, listMessages } from "@/lib/api";
 import { retryMessage } from "@/lib/errors";
+import { useDocuments } from "@/lib/use-documents";
 import { AnswerMessage } from "./AnswerMessage";
+import { CONVERSATIONS_KEY } from "./ConversationList";
 import { Composer } from "./Composer";
+import { DocumentFilter, readyDocuments } from "./DocumentFilter";
 
 type Live = { question: string; message: MessageDto; progress: string | null; done: boolean };
 
@@ -72,7 +75,21 @@ export function ChatPane({
   const [live, setLive] = useState<Live | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const controller = useRef<AbortController | null>(null);
+  const streaming = useRef<string | null>(null); // the conversation an answer is being streamed into
+  const [selected, setSelected] = useState<string[]>([]);
+  const documents = useDocuments();
+  const ready = readyDocuments(documents.data?.documents);
+  // A document that is no longer ready (deleted, being replaced) drops out of the selection.
+  const chosen = selected.filter((id) => ready.some((d) => d.id === id));
   useEffect(() => () => controller.current?.abort(), []);
+  // Moving to another chat (or a new one) leaves the answer being written there to finish on the server.
+  useEffect(() => {
+    if (streaming.current !== null && streaming.current !== conversationId) {
+      controller.current?.abort();
+      streaming.current = null;
+      setLive(null);
+    }
+  }, [conversationId]);
   const messages = useQuery({
     queryKey: ["messages", conversationId],
     queryFn: () => listMessages(conversationId!),
@@ -90,8 +107,12 @@ export function ChatPane({
     controller.current = abort;
     try {
       const id = conversationId ?? (await createConversation());
-      if (conversationId === null) onConversationCreated(id);
-      for await (const e of ask(id, question, undefined, abort.signal)) {
+      streaming.current = id;
+      if (conversationId === null) {
+        onConversationCreated(id);
+        void client.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
+      }
+      for await (const e of ask(id, question, chosen, abort.signal)) {
         if (e.type === "error") {
           const wait = e.retryAfterSeconds ? ` Try again in ${e.retryAfterSeconds} s.` : "";
           toast.error(`${e.message}${wait}`);
@@ -101,15 +122,22 @@ export function ChatPane({
         setLive(state);
       }
       await client.fetchQuery({ queryKey: ["messages", id], queryFn: () => listMessages(id), staleTime: 0 });
+      void client.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
     } catch (err) {
       if (abort.signal.aborted) return;
       toast.error(retryMessage(err));
     } finally {
-      if (!abort.signal.aborted) setLive(null);
+      if (!abort.signal.aborted) {
+        streaming.current = null;
+        setLive(null);
+      }
     }
   }
 
   const past = messages.data ?? [];
+  /** Re-asks the question before an answer, as a new turn of this chat. */
+  const askAgain = (before: MessageDto | undefined) =>
+    before?.role === "user" && before.text ? () => void submit(before.text!) : undefined;
 
   return (
     <section aria-label="Chat" className="flex h-full min-h-0 flex-col">
@@ -118,11 +146,16 @@ export function ChatPane({
           {past.length === 0 && !live && (
             <p className="mt-10 text-center text-sm text-ink-muted">Ask a question about your documents.</p>
           )}
-          {past.map((m) =>
+          {past.map((m, i) =>
             m.role === "user" ? (
               <UserBubble key={m.id} text={m.text ?? ""} />
             ) : (
-              <AnswerMessage key={m.id} m={m} onCite={onCite} />
+              <AnswerMessage
+                key={m.id}
+                m={m}
+                onCite={onCite}
+                onAskAgain={live === null ? askAgain(past[i - 1]) : undefined}
+              />
             ),
           )}
           {live && (
@@ -133,6 +166,7 @@ export function ChatPane({
           )}
         </div>
       </div>
+      <DocumentFilter documents={ready} selected={chosen} onChange={setSelected} />
       <Composer disabled={live !== null} onSubmit={submit} />
     </section>
   );

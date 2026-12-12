@@ -13,6 +13,10 @@ export const RAG = {
   neighborRadius: 3,
   /** The sufficiency judge has no abort of its own; past this the answer goes ahead without it. */
   judgeTimeoutMs: 10_000,
+  /** The follow-up rewriter; past this (or on error) retrieval uses the question as asked. */
+  rewriteTimeoutMs: 5_000,
+  /** A rewritten question is cut to this many characters. */
+  rewriteMaxChars: 500,
   /** Earlier turns shown to the generator (never as a source): at most this many messages and tokens. */
   history: { messages: 6, tokens: 1_000 },
   chunk: { minTokens: 300, maxTokens: 500, tableMaxTokens: 900, hardMaxTokens: 8_192 },
