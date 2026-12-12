@@ -10,7 +10,7 @@ export type Enqueue = (
   tx: UserTx,
   queue: QueueName,
   data: Record<string, unknown>,
-  opts?: { startAfter?: Date },
+  opts?: { startAfter?: Date; singletonKey?: string },
 ) => Promise<void>;
 
 /** `boss` must be started; it reads queue settings on its own connection, and the job insert runs on `tx`. */
