@@ -155,7 +155,7 @@ describe("buildAnswerPrompt", () => {
   });
 });
 
-describe("verifyClaim: quotes that cut a unit or suffix off a number (C1)", () => {
+describe("verifyClaim: quotes that cut a unit or suffix off a number", () => {
   it("rejects a quote that drops the lakh unit, accepts the full one", () => {
     const src = unitOf("The termination fee is ₹5 lakh payable on exit.");
     expect(verifyClaim(claim("The fee is ₹5.", "The termination fee is ₹5"), src)).toBeNull();

@@ -35,7 +35,7 @@ describe("AnswerMessage", () => {
     expect(screen.getByText("the parking policy")).toBeInTheDocument();
   });
 
-  it("names partly searchable documents under 'Not in your documents', from the stored message (M3)", () => {
+  it("names partly searchable documents under 'Not in your documents', from the stored message", () => {
     render(
       <AnswerMessage
         m={msg("x", {

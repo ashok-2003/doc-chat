@@ -233,7 +233,7 @@ export async function getSourceChunk(tx: UserTx, versionId: string, contentHash:
 }
 
 /**
- * A stored answer to copy for an identical question (answer cache, Task 20): its status, claims and citations, each
+ * A stored answer to copy for an identical question (answer cache): its status, claims and citations, each
  * citation with the first ordinal in its version holding that content hash (null when the chunk is gone). Null for a
  * message that is not an answer of this user's, or has no answer content (redacted).
  */

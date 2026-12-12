@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MISSING_FALLBACK, sanitizeMissing } from "../../src/index.js";
 
-describe("sanitizeMissing (I1)", () => {
+describe("sanitizeMissing", () => {
   const q = "What is the notice period under clause 5(a)?";
   it("keeps a short plain phrase and trims it", () =>
     expect(sanitizeMissing("  the notice period  ", q)).toBe("the notice period"));

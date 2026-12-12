@@ -1,4 +1,4 @@
-// The caches (Task 20) end to end: what a repeated question skips, what makes an entry unreachable, and that Redis
+// The caches end to end: what a repeated question skips, what makes an entry unreachable, and that Redis
 // never holds document text or another user's data.
 import { createFakeProviders, createSpendGuard, type OnUsage, type Providers } from "@doc-chat/ai";
 import { createConversation, createPool, deleteDocument, ensureUser, listMessages, withUser } from "@doc-chat/db";
@@ -246,10 +246,10 @@ describe("caches", () => {
     expect(cites(r.events)).toEqual([]);
   });
 
-  describe("keys (M2, M8)", () => {
+  describe("keys", () => {
     const key = (userId: string, question: string) => ({ userId, rev: 1, question, documentIds: [] as string[] });
 
-    it("does not share retrieval or answer entries between questions that differ only in case (M2)", async () => {
+    it("does not share retrieval or answer entries between questions that differ only in case", async () => {
       const userId = randomUUID();
       const caches = createCaches(redis, SECRET);
       const id = randomUUID();
@@ -262,14 +262,14 @@ describe("caches", () => {
       expect(await caches.retrieval.get(key(userId, "What does clause 5(A) say?"))).toBeNull();
     });
 
-    it("may still share the query embedding between case variants (M2)", async () => {
+    it("may still share the query embedding between case variants", async () => {
       const userId = randomUUID();
       const caches = createCaches(redis, SECRET);
       await caches.queryEmbedding.set(userId, "Late Fee", "m", [0.1, 0.2]);
       expect(await caches.queryEmbedding.get(userId, "late fee", "m")).toEqual([0.1, 0.2]);
     });
 
-    it("keys the question with an HMAC under the server secret, not a plain SHA-256 (M8)", async () => {
+    it("keys the question with an HMAC under the server secret, not a plain SHA-256", async () => {
       const userId = randomUUID();
       const question = "What is the termination fee?";
       const caches = createCaches(redis, SECRET);

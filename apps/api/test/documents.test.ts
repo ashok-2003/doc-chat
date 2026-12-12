@@ -218,7 +218,7 @@ describe("upload", () => {
     expect([...stored].filter((k) => k.startsWith(`users/${userId}/`))).toHaveLength(LIMITS.user.maxDocuments);
   });
 
-  it("answers a full processing slot with 429, Retry-After 30 and the too_many_processing code (M4)", async () => {
+  it("answers a full processing slot with 429, Retry-After 30 and the too_many_processing code", async () => {
     const { agent } = await newUser();
     for (let i = 0; i < LIMITS.user.maxProcessing; i++) {
       expect((await post(agent, makePdf(1, `busy${i}`), `busy${i}.pdf`)).status).toBe(201);

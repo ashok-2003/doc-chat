@@ -7,7 +7,7 @@ import { checkRelationships } from "./docx-rels.js";
 import { checkDocxZip, readDocxParts, storedZip } from "./docx-zip.js";
 import { CorruptFileError } from "./errors.js";
 
-/** `flagged`: the document has visible white text, which Task 12 marks on all its chunks. */
+/** `flagged`: the document has visible white text, which the ingest marks on all its chunks. */
 export type DocxResult = { blocks: Block[]; flagged: boolean };
 
 /**

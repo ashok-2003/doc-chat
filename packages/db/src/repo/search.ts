@@ -1,7 +1,8 @@
-// Hybrid retrieval (spec §9, §10): vector top 50 + keyword top 50 + exact IDs, fused with reciprocal rank fusion
-// (k = 60) in ONE statement, so all three lists see one snapshot. Row-level security scopes every table to the current
-// user. There is deliberately no HNSW or GIN use here: under RLS the planner can't push the tsquery match into the GIN
-// index, and the per-user exact scan (a few thousand to ~12k chunks) is the design.
+// Hybrid retrieval (spec §9, §10): vector top RAG.vectorK + keyword top RAG.keywordK + exact IDs, fused with reciprocal
+// rank fusion (k = RAG.rrfK) in ONE statement, so all three lists see one snapshot. Row-level security scopes every
+// table to the current user. There is deliberately no HNSW or GIN use here: under RLS the planner can't push the tsquery
+// match into the GIN index, and the per-user exact scan (a few thousand to ~12k chunks) is the design.
+import { RAG } from "@doc-chat/shared";
 import type { UserTx } from "../with-user.js";
 
 /** Structurally identical to `Candidate` in @doc-chat/rag (db must not import rag). `rerank` is always null here. */
@@ -23,9 +24,6 @@ export type SearchCandidate = {
   rrf: number;
   rerank: number | null;
 };
-
-const LIST_SIZE = 50;
-const RRF_K = 60;
 
 type Row = Omit<SearchCandidate, "embedding" | "rerank" | "rrf"> & { embedding: string; rrf?: string | number };
 
@@ -109,18 +107,18 @@ scored AS MATERIALIZED (
 ),
 vec AS (
   SELECT "versionId", ordinal, row_number() OVER (ORDER BY dist, "versionId", ordinal) AS r
-  FROM (SELECT * FROM scored ORDER BY dist, "versionId", ordinal LIMIT ${LIST_SIZE}) v
+  FROM (SELECT * FROM scored ORDER BY dist, "versionId", ordinal LIMIT ${RAG.vectorK}) v
 ),
 kw AS (
   SELECT "versionId", ordinal, row_number() OVER (ORDER BY rank DESC, "versionId", ordinal) AS r
-  FROM (SELECT * FROM scored WHERE rank IS NOT NULL ORDER BY rank DESC, "versionId", ordinal LIMIT ${LIST_SIZE}) k
+  FROM (SELECT * FROM scored WHERE rank IS NOT NULL ORDER BY rank DESC, "versionId", ordinal LIMIT ${RAG.keywordK}) k
 ),
 ex AS (
   SELECT "versionId", ordinal, row_number() OVER (ORDER BY hits DESC, "versionId", ordinal) AS r
-  FROM (SELECT * FROM scored WHERE hits > 0 ORDER BY hits DESC, "versionId", ordinal LIMIT ${LIST_SIZE}) e
+  FROM (SELECT * FROM scored WHERE hits > 0 ORDER BY hits DESC, "versionId", ordinal LIMIT ${RAG.keywordK}) e
 ),
 fused AS (
-  SELECT "versionId", ordinal, sum(1.0 / (${RRF_K} + r)) AS rrf
+  SELECT "versionId", ordinal, sum(1.0 / (${RAG.rrfK} + r)) AS rrf
   FROM (SELECT * FROM vec UNION ALL SELECT * FROM kw UNION ALL SELECT * FROM ex) lists
   GROUP BY "versionId", ordinal ORDER BY rrf DESC, "versionId", ordinal LIMIT $7
 )
@@ -179,7 +177,7 @@ export async function neighborChunks(
   return rows.map(toCandidate);
 }
 
-/** Chunks by (version, content hash, ordinal), only where the version is still active (retrieval cache, Task 20). */
+/** Chunks by (version, content hash, ordinal), only where the version is still active (retrieval cache). */
 export async function chunksByKeys(
   tx: UserTx,
   keys: { versionId: string; contentHash: string; ordinal: number }[],

@@ -69,7 +69,7 @@ describe("ask with a partly read document", () => {
       ),
     );
 
-  it("stores the partly searchable note with the saved message, so it survives a reload (M3)", async () => {
+  it("stores the partly searchable note with the saved message, so it survives a reload", async () => {
     const seeded = await seedUser(pool);
     await makePartial(seeded);
     await ask1(seeded, "zebra migration patterns");
@@ -80,7 +80,7 @@ describe("ask with a partly read document", () => {
     });
   });
 
-  it("leaves out documents the question was not limited to, in the event and in the stored note (M3)", async () => {
+  it("leaves out documents the question was not limited to, in the event and in the stored note", async () => {
     const seeded = await seedUser(pool);
     await makePartial(seeded);
     const done = await ask1(seeded, "zebra migration patterns", [seeded.handbook.documentId]);

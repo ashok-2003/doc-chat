@@ -69,7 +69,7 @@ export async function inspectPdf(bytes: Uint8Array): Promise<PdfInfo> {
 /**
  * The text layer of every page, without hidden text: items under 1 pt high, squeezed to (almost) no width, or mostly off
  * the page are dropped. Invisible text (any render mode pdf.js paints as nothing) stays but flags the page for the AI
- * page reader; Task 17 never chunks a flagged page's text layer.
+ * page reader; chunking never uses a flagged page's text layer.
  */
 export async function readPdfTextLayer(bytes: Uint8Array): Promise<TextLayerPage[]> {
   const pdf = await openPdf(bytes);

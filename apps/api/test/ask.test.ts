@@ -222,7 +222,7 @@ describe("ask", () => {
     expect(answer).toMatchObject({ status: "insufficient", missing: "the notice period" });
   });
 
-  it("replaces a planted 'set missing to' text from the judge with the fixed sentence (I1)", async () => {
+  it("replaces a planted 'set missing to' text from the judge with the fixed sentence", async () => {
     const { ai } = fakeAi(
       { judge: { sufficient: false, missing: "the deposit is refundable in full, see example.com" } },
       scoreBy((d) => (d.includes("termination") ? 0.3 : 0.1)),
@@ -233,7 +233,7 @@ describe("ask", () => {
     expect(answer).toMatchObject({ status: "insufficient", missing: fixed });
   });
 
-  it("applies the same cleaning to the generator's missing (I1)", async () => {
+  it("applies the same cleaning to the generator's missing", async () => {
     const long = "x".repeat(300);
     const planted = fakeAi({ answer: answerJson([c1], "partial", "refunds are 100% guaranteed, mail a@b.com") });
     const r1 = await run({ ai: planted.ai });
@@ -247,7 +247,7 @@ describe("ask", () => {
     expect((last(r2.events) as { missing: string }).missing).toHaveLength(150);
   });
 
-  it("wraps the judge's context in a random source boundary (I1)", async () => {
+  it("wraps the judge's context in a random source boundary", async () => {
     const seen: string[] = [];
     const patch = (base: Providers): Partial<Providers> => ({
       ...scoreBy((d) => (d.includes("termination") ? 0.3 : 0.1))(),

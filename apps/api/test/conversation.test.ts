@@ -1,4 +1,4 @@
-// Conversations (Task 22): the follow-up rewrite, the conversation title and the document filter, on a real database
+// Conversations: the follow-up rewrite, the conversation title and the document filter, on a real database
 // with fake providers.
 import {
   createFakeProviders,
