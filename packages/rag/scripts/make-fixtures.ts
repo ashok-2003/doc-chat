@@ -302,6 +302,125 @@ async function imagePdf(): Promise<Uint8Array> {
   return doc.save();
 }
 
+const PROSE = [
+  "The supplier shall deliver the goods to the buyer's warehouse within thirty days of the order.",
+  "Risk in the goods passes to the buyer on delivery, and title passes when the supplier is paid in full.",
+  "The buyer shall inspect the goods within five working days and report any defect in writing.",
+  "The supplier shall replace or repair defective goods at its own cost, provided the defect is reported in time.",
+  "Neither party is liable for delay caused by events outside its reasonable control, including floods and strikes.",
+  "Either party may end this agreement if the other commits a material breach and fails to fix it within ten days.",
+  "Notices must be in writing and sent to the address on the first page of this agreement.",
+  "This agreement is the whole agreement between the parties and replaces every earlier discussion on the same subject.",
+];
+
+/** A Type0 font with Identity-H encoding, no embedded program and no ToUnicode map: the text layer comes out as garbage. */
+function garbledFont(doc: PDFDocument): PDFRef {
+  const ctx = doc.context;
+  const descriptor = ctx.register(
+    ctx.obj({
+      Type: "FontDescriptor",
+      FontName: "GarbledSans",
+      Flags: 4,
+      FontBBox: [0, -200, 1000, 900],
+      ItalicAngle: 0,
+      Ascent: 900,
+      Descent: -200,
+      CapHeight: 700,
+      StemV: 80,
+    }),
+  );
+  const cidFont = ctx.register(
+    ctx.obj({
+      Type: "Font",
+      Subtype: "CIDFontType2",
+      BaseFont: "GarbledSans",
+      CIDSystemInfo: { Registry: PDFString.of("Adobe"), Ordering: PDFString.of("Identity"), Supplement: 0 },
+      FontDescriptor: descriptor,
+      DW: 600,
+      CIDToGIDMap: "Identity",
+    }),
+  );
+  return ctx.register(
+    ctx.obj({
+      Type: "Font",
+      Subtype: "Type0",
+      BaseFont: "GarbledSans",
+      Encoding: "Identity-H",
+      DescendantFonts: [cidFont],
+    }),
+  );
+}
+
+/** Five pages for the page router: prose (easy), image only, garbled text layer, a three-column table, two columns. */
+async function hardPdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create({ updateMetadata: false });
+  const f: Fonts = {
+    body: await doc.embedFont(StandardFonts.Helvetica),
+    bold: await doc.embedFont(StandardFonts.HelveticaBold),
+  };
+
+  const p1 = doc.addPage(LETTER);
+  lines(p1, f.bold, 16, 740, ["1 Supply of goods"]);
+  lines(p1, f.body, 11, 710, PROSE, 18);
+
+  const p2 = doc.addPage(LETTER);
+  p2.drawImage(await doc.embedPng(greyPng()), { x: 0, y: 0, width: 612, height: 792 });
+
+  const p3 = doc.addPage(LETTER);
+  const name = p3.node.newFontDictionary("GarbledSans", garbledFont(doc));
+  const hex = (text: string): PDFHexString =>
+    PDFHexString.of(Array.from(text, (c) => (c.charCodeAt(0) + 0xe000).toString(16).padStart(4, "0")).join(""));
+  PROSE.slice(0, 4).forEach((line, i) =>
+    p3.pushOperators(
+      pushGraphicsState(),
+      beginText(),
+      setFontAndSize(name, 11),
+      moveText(72, 700 - i * 18),
+      showText(hex(line)),
+      endText(),
+      popGraphicsState(),
+    ),
+  );
+
+  const p4 = doc.addPage(LETTER);
+  lines(p4, f.bold, 16, 740, ["Price schedule"]);
+  const rows = [
+    ["Item", "Quantity", "Price"],
+    ["Steel bolts", "1,200", "4,500"],
+    ["Copper wire", "350", "18,250"],
+    ["Rubber seals", "2,000", "9,800"],
+    ["Brass fittings", "75", "31,400"],
+    ["Total", "3,625", "63,950"],
+  ];
+  rows.forEach((row, r) =>
+    row.forEach((cell, c) =>
+      p4.drawText(cell, { x: 72 + c * 170, y: 700 - r * 22, size: 11, font: r === 0 ? f.bold : f.body }),
+    ),
+  );
+
+  // two columns of 9 pt text, 13 pt apart: each prose line is split in half, left half and right half
+  const p5 = doc.addPage(LETTER);
+  [...PROSE, ...PROSE].forEach((line, i) => {
+    const words = line.split(" ");
+    const mid = Math.ceil(words.length / 2);
+    p5.drawText(words.slice(0, mid).join(" "), { x: 50, y: 740 - i * 13, size: 9, font: f.body });
+    p5.drawText(words.slice(mid).join(" "), { x: 330, y: 740 - i * 13, size: 9, font: f.body });
+  });
+
+  return doc.save();
+}
+
+/** One full-page scan (the grey image); `hiddenLayer` adds an invisible OCR text layer, as scanners do. */
+async function scanPdf(hiddenLayer?: string): Promise<Uint8Array> {
+  const doc = await PDFDocument.create({ updateMetadata: false });
+  const body = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage(LETTER);
+  page.drawImage(await doc.embedPng(greyPng()), { x: 0, y: 0, width: 612, height: 792 });
+  if (hiddenLayer)
+    rawText(page, body, { x: 72, y: 700, size: 11 }, hiddenLayer, setTextRenderingMode(TextRenderingMode.Invisible));
+  return doc.save();
+}
+
 async function encryptedPdf(): Promise<Uint8Array> {
   const doc = await PDFDocument.create({ updateMetadata: false });
   const body = await doc.embedFont(StandardFonts.Helvetica);
@@ -537,6 +656,9 @@ mkdirSync(OUT, { recursive: true });
 save("headings.pdf", await headingsPdf());
 save("hidden.pdf", await hiddenPdf());
 save("image.pdf", await imagePdf());
+save("hard.pdf", await hardPdf());
+save("scan-plain.pdf", await scanPdf());
+save("scan-hidden-ocr.pdf", await scanPdf("Hidden OCR layer 123"));
 save("encrypted.pdf", await encryptedPdf());
 const policy = await policyDocx();
 save("policy.docx", policy);

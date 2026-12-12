@@ -26,6 +26,8 @@
   },
   "dependencies": {
     "@doc-chat/shared": "workspace:*",
+    "@llamaindex/liteparse": "2.23.3",
+    "@napi-rs/canvas": "1.2.1",
     "@xmldom/xmldom": "0.9.12",
     "gpt-tokenizer": "4.1.2",
     "mammoth": "1.13.1",

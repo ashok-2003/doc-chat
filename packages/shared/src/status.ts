@@ -29,8 +29,10 @@ export const VersionStatsSchema = z.object({
   chunksReused: z.number().optional(),
   chunksEmbedded: z.number().optional(),
   lowConfidencePages: z.array(z.number()).optional(),
-  /** PDF pages with invisible text: no text is indexed from them until the AI page reader handles them. */
+  /** PDF pages with invisible text: the AI page reader reads them from the rendered image (never their text layer), or they add no text. */
   hiddenTextPages: z.array(z.number()).optional(),
+  /** Hidden-text pages the AI page reader could not read (page quota or budget): they add no text. */
+  unreadHiddenPages: z.array(z.number()).optional(),
   flaggedChunks: z.number().optional(),
   partial: z.object({ searchablePages: z.number(), totalPages: z.number() }).optional(),
   similarTo: z.object({ documentId: z.string(), title: z.string(), match: z.number() }).optional(),
