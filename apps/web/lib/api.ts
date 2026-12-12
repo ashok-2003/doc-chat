@@ -84,6 +84,13 @@ export async function createConversation(title?: string): Promise<string> {
   return ((await res.json()) as { id: string }).id;
 }
 
+export type ConversationSummary = { id: string; title: string; createdAt: string };
+
+/** The user's conversations, newest first. */
+export async function listConversations(): Promise<ConversationSummary[]> {
+  return ((await (await call("/api/conversations")).json()) as { conversations: ConversationSummary[] }).conversations;
+}
+
 export async function listMessages(conversationId: string): Promise<MessageDto[]> {
   const res = await call(`/api/conversations/${encodeURIComponent(conversationId)}/messages`);
   return ((await res.json()) as { messages: MessageDto[] }).messages;

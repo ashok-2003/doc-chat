@@ -28,6 +28,16 @@ export async function listConversations(tx: UserTx): Promise<{ id: string; title
   return rows.map((r) => ({ id: r.id, title: r.title, createdAt: r.createdAt.toISOString() }));
 }
 
+/** Renames a conversation that still has the title `from`; a title the user chose is left alone. */
+export async function renameConversationIfTitled(
+  tx: UserTx,
+  conversationId: string,
+  from: string,
+  to: string,
+): Promise<void> {
+  await tx.client.query("UPDATE conversations SET title = $3 WHERE id = $1 AND title = $2", [conversationId, from, to]);
+}
+
 /** The question, stored before it is answered. Throws for a conversation this user does not own (foreign key). */
 export async function saveUserMessage(tx: UserTx, conversationId: string, text: string): Promise<string> {
   const id = randomUUID();

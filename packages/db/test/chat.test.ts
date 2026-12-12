@@ -10,6 +10,7 @@ import {
   getSourceChunk,
   listConversations,
   listMessages,
+  renameConversationIfTitled,
   saveAnswer,
   saveUserMessage,
   withUser,
@@ -56,6 +57,15 @@ describe("conversations", () => {
     expect(list.map((c) => c.id)).toEqual([second.id, first.id]);
     expect(list[0]).toMatchObject({ title: "Second" });
     expect(new Date(list[0]!.createdAt).toISOString()).toBe(list[0]!.createdAt);
+  });
+
+  it("renames a conversation only while it still has the given title, and only for its owner", async () => {
+    const { id } = await as(user, (tx) => createConversation(tx, "New chat"));
+    await as(other, (tx) => renameConversationIfTitled(tx, id, "New chat", "Stolen"));
+    await as(user, (tx) => renameConversationIfTitled(tx, id, "New chat", "What is the fee?"));
+    await as(user, (tx) => renameConversationIfTitled(tx, id, "New chat", "Second question"));
+    const list = await as(user, listConversations);
+    expect(list.find((c) => c.id === id)?.title).toBe("What is the fee?");
   });
 
   it("a conversation exists only for its owner", async () => {

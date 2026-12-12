@@ -7,6 +7,7 @@ import {
   createConversation,
   listConversations,
   listMessages,
+  renameConversationIfTitled,
   saveUserMessage,
   withUser,
 } from "@doc-chat/db";
@@ -17,6 +18,7 @@ import { z } from "zod";
 import { createCaches } from "../cache.js";
 import { ask } from "../chat/ask.js";
 import { openSse } from "../chat/sse.js";
+import { conversationTitle } from "../chat/title.js";
 import type { AppDeps } from "../deps.js";
 import { HttpError } from "../errors.js";
 
@@ -84,6 +86,8 @@ export function chatRouter(deps: AppDeps, requireUser: RequestHandler, log: Logg
       if (!(await conversationExists(tx, id))) return null;
       const earlier = await listMessages(tx, id);
       await saveUserMessage(tx, id, body.question);
+      if (earlier.length === 0)
+        await renameConversationIfTitled(tx, id, DEFAULT_TITLE, conversationTitle(body.question));
       return { turns: historyOf(earlier), firstTurn: earlier.length === 0 };
     });
     if (!history) throw new HttpError(404, "not_found");
