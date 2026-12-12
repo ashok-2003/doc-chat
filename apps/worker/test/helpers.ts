@@ -43,7 +43,20 @@ export async function startEnv(): Promise<Env> {
 /** Counts embedding calls; `onCall` runs before each one (a hook to change the world while an embed is in flight). */
 export type Spy = { calls: number; texts: number; reset(): void; onCall?: () => Promise<void> };
 
-export function makeDeps(env: Env, opts: { embedDelayMs?: number; spy?: Spy; spend?: Partial<SpendGuard> } = {}) {
+/** Page-reader calls: how many, and the text-layer hint each got. */
+export type ReaderSpy = { hints: string[]; pages: number[] };
+
+export function makeDeps(
+  env: Env,
+  opts: {
+    embedDelayMs?: number;
+    spy?: Spy;
+    spend?: Partial<SpendGuard>;
+    /** Replaces the fake page reader's answer (it still records the call in `readerSpy`). */
+    readPage?: Providers["reader"]["readPage"];
+  } = {},
+) {
+  const readerSpy: ReaderSpy = { hints: [], pages: [] };
   const spy: Spy = opts.spy ?? {
     calls: 0,
     texts: 0,
@@ -56,6 +69,13 @@ export function makeDeps(env: Env, opts: { embedDelayMs?: number; spy?: Spy; spe
     const providers = createFakeProviders({ onUsage, script: { embedDelayMs: opts.embedDelayMs } });
     return {
       ...providers,
+      reader: {
+        readPage: async (i) => {
+          readerSpy.hints.push(i.textLayer);
+          readerSpy.pages.push(i.pageNo);
+          return (opts.readPage ?? providers.reader.readPage)(i);
+        },
+      },
       embedder: {
         ...providers.embedder,
         embedDocuments: async (texts) => {
@@ -68,12 +88,13 @@ export function makeDeps(env: Env, opts: { embedDelayMs?: number; spy?: Spy; spe
     };
   };
   const spend = {
+    takeAiPages: vi.fn(async (_userId: string, wanted: number) => wanted),
     reserve: vi.fn(async () => {}),
     settle: vi.fn(async () => {}),
     ...opts.spend,
   } as unknown as SpendGuard;
   const deps: IngestDeps = { pool: env.pool, store: env.store, ai, spend, enqueue: env.enqueue };
-  return { deps, spy, spend };
+  return { deps, spy, spend, readerSpy };
 }
 
 export async function newUser(env: Env): Promise<string> {

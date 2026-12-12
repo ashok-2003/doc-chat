@@ -563,6 +563,12 @@ importers:
       '@doc-chat/shared':
         specifier: workspace:*
         version: link:../shared
+      '@llamaindex/liteparse':
+        specifier: 2.23.3
+        version: 2.23.3
+      '@napi-rs/canvas':
+        specifier: 1.2.1
+        version: 1.2.1
       '@xmldom/xmldom':
         specifier: 0.9.12
         version: 0.9.12
@@ -1518,6 +1524,49 @@ packages:
 
   '@kwsites/file-exists@1.1.1':
     resolution: {integrity: sha512-m9/5YGR18lIwxSFDwfE3oA7bWuq9kdau6ugN4H2rJeyhFQZcG9AgSHkQtSD15a8WvTgfz9aikZMrKPHvbpqFiw==}
+
+  '@llamaindex/liteparse-darwin-arm64@2.23.3':
+    resolution: {integrity: sha512-zFx1QcBu2ozyCoSLODt8RMjyY3NiVWjre04AxzYHOs2V4iajtFe/SHHR3vw3X6NUweddR2o9y5kPsTDp7i2oOg==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@llamaindex/liteparse-darwin-x64@2.23.3':
+    resolution: {integrity: sha512-EqwVvkhyUfiRY5I+sYjV4+WXOGVO3S7Dkz630MbnheJQG1fQt645TXt9McxqEzjfRld6lSkl+yWxb+qVuXVKtw==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@llamaindex/liteparse-linux-arm64-gnu@2.23.3':
+    resolution: {integrity: sha512-hHuCg3Ru4pxofxB6tD2DDWFVbqlggOFWVrblJ0fdgbepB/fw4bJgWxQC+qMAfueenmGzAD8d/qcOukMgy8l68w==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@llamaindex/liteparse-linux-x64-gnu@2.23.3':
+    resolution: {integrity: sha512-1bScVouIdkO+d0M0t1CoaOzygni9byrUolh0uuqcZBaBpLcBHt/uJ7Y7NC1m09KwwweNpmiYTeNMIeppi1wWhg==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@llamaindex/liteparse-linux-x64-musl@2.23.3':
+    resolution: {integrity: sha512-nWaeXVs4W3HY/wXCYK0zBSeOmn2zxK7pOzCNaKW6mcPZJuUY0aiEUrIpuNxjqBUKRfSSOJLki9/ke6Excck/rw==}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@llamaindex/liteparse-win32-arm64-msvc@2.23.3':
+    resolution: {integrity: sha512-6RIEFmGhuRVFGJ/fng3baDVt9jP9V35nzUFAMzyu5F6Ns/WdsvZaM6ukVCGZAiDac6ttsIFK2OvU2BziTwzWog==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@llamaindex/liteparse-win32-x64-msvc@2.23.3':
+    resolution: {integrity: sha512-fmzsk5v/VtLS+COCGEahVoQENcrKLfSFDQKTE80xgE94kvl7CHlGfHVADQCYQPPJGoHHTfNahFgHSTZDDhX8fw==}
+    cpu: [x64]
+    os: [win32]
+
+  '@llamaindex/liteparse@2.23.3':
+    resolution: {integrity: sha512-LxxIvv6hrWXZLZbo6z+ry1CwGmE9x37WFSzg46Ws2KwVQsE1kM7cbhxipRXS9VejdXK2kxAx92dHw/1daC1HLA==}
+    engines: {node: '>=18.0.0'}
+    hasBin: true
 
   '@napi-rs/canvas-android-arm64@1.2.1':
     resolution: {integrity: sha512-CtM+0Xieqc8jMyIm6sPLbnvDut4/BmSAP+HQnbbwPcw3ZG+bY1NhwndtpOzAPcNbIPyWuiShSF99/Ja7vYeXbw==}
@@ -3232,6 +3281,10 @@ packages:
   combined-stream@1.0.8:
     resolution: {integrity: sha512-FQN4MRfuJeHf7cBbBMJFXhKSDq+2kAArBlmRBvcvFE5BB1HZKXtSFASDhdlz9zOYwxh8lDdnvmMOe/+5cdoEdg==}
     engines: {node: '>= 0.8'}
+
+  commander@12.1.0:
+    resolution: {integrity: sha512-Vw8qHK3bZM9y/P10u3Vib8o/DdkvA2OtPtZvD871QKjy74Wj1WSKFILMPRPSdUSx5RFK1arlJzEtA4PkFgnbuA==}
+    engines: {node: '>=18'}
 
   component-emitter@1.3.1:
     resolution: {integrity: sha512-T0+barUSQRTUQASh8bx02dl+DhF54GtIDY13Y3m9oWTklKbb3Wv974meRpeZ3lp1JpLVECWWNHC4vaG2XHXouQ==}
@@ -5919,6 +5972,39 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
+  '@llamaindex/liteparse-darwin-arm64@2.23.3':
+    optional: true
+
+  '@llamaindex/liteparse-darwin-x64@2.23.3':
+    optional: true
+
+  '@llamaindex/liteparse-linux-arm64-gnu@2.23.3':
+    optional: true
+
+  '@llamaindex/liteparse-linux-x64-gnu@2.23.3':
+    optional: true
+
+  '@llamaindex/liteparse-linux-x64-musl@2.23.3':
+    optional: true
+
+  '@llamaindex/liteparse-win32-arm64-msvc@2.23.3':
+    optional: true
+
+  '@llamaindex/liteparse-win32-x64-msvc@2.23.3':
+    optional: true
+
+  '@llamaindex/liteparse@2.23.3':
+    dependencies:
+      commander: 12.1.0
+    optionalDependencies:
+      '@llamaindex/liteparse-darwin-arm64': 2.23.3
+      '@llamaindex/liteparse-darwin-x64': 2.23.3
+      '@llamaindex/liteparse-linux-arm64-gnu': 2.23.3
+      '@llamaindex/liteparse-linux-x64-gnu': 2.23.3
+      '@llamaindex/liteparse-linux-x64-musl': 2.23.3
+      '@llamaindex/liteparse-win32-arm64-msvc': 2.23.3
+      '@llamaindex/liteparse-win32-x64-msvc': 2.23.3
+
   '@napi-rs/canvas-android-arm64@1.2.1':
     optional: true
 
@@ -5965,7 +6051,6 @@ snapshots:
       '@napi-rs/canvas-linux-x64-musl': 1.2.1
       '@napi-rs/canvas-win32-arm64-msvc': 1.2.1
       '@napi-rs/canvas-win32-x64-msvc': 1.2.1
-    optional: true
 
   '@next/env@16.5.1': {}
 
@@ -7562,6 +7647,8 @@ snapshots:
   combined-stream@1.0.8:
     dependencies:
       delayed-stream: 1.0.0
+
+  commander@12.1.0: {}
 
   component-emitter@1.3.1: {}
 

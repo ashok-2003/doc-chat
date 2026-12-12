@@ -4,3 +4,7 @@ export * from "./errors.js";
 export * from "./pdf.js";
 export * from "./sniff.js";
 export * from "./text.js";
+export * from "./route.js";
+export * from "./render.js";
+export * from "./reader-prompt.js";
+export * from "./cross-check.js";

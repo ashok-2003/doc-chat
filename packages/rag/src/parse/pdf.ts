@@ -11,7 +11,7 @@ export type TextLayerPage = Page & {
   imageCoverage: number;
 };
 
-type PdfDocument = Awaited<ReturnType<typeof getDocumentProxy>>;
+export type PdfDocument = Awaited<ReturnType<typeof getDocumentProxy>>;
 type Ops = Awaited<ReturnType<typeof getResolvedPDFJS>>["OPS"];
 type Matrix = readonly [number, number, number, number, number, number];
 type Box = { x0: number; y0: number; x1: number; y1: number };
@@ -40,7 +40,8 @@ const OPEN_OPTIONS = {
   verbosity: 0, // errors only: warnings about malformed input would flood the logs
 };
 
-async function open(bytes: Uint8Array): Promise<PdfDocument> {
+/** Opens a PDF with the hardened options; the page router and renderer open their own copy through this. */
+export async function openPdf(bytes: Uint8Array): Promise<PdfDocument> {
   try {
     return await getDocumentProxy(new Uint8Array(bytes), OPEN_OPTIONS); // pdf.js detaches its input: hand it a copy
   } catch (cause) {
@@ -55,7 +56,7 @@ async function open(bytes: Uint8Array): Promise<PdfDocument> {
 export async function inspectPdf(bytes: Uint8Array): Promise<PdfInfo> {
   let pdf: PdfDocument;
   try {
-    pdf = await open(bytes);
+    pdf = await openPdf(bytes);
   } catch (e) {
     if (e instanceof EncryptedPdfError) return { pages: 0, encrypted: true };
     throw e;
@@ -71,7 +72,7 @@ export async function inspectPdf(bytes: Uint8Array): Promise<PdfInfo> {
  * page reader; Task 17 never chunks a flagged page's text layer.
  */
 export async function readPdfTextLayer(bytes: Uint8Array): Promise<TextLayerPage[]> {
-  const pdf = await open(bytes);
+  const pdf = await openPdf(bytes);
   try {
     const { OPS } = await getResolvedPDFJS();
     const layouts: PageLayout[] = [];

@@ -96,7 +96,8 @@ export function createGeminiProviders(o: { apiKey: string; onUsage: OnUsage }): 
 
     reader: {
       async readPage({ png, textLayer, pageNo, prompt }) {
-        const pageText = `Page ${pageNo}. Text layer:\n${textLayer || "(none)"}`;
+        // The text layer is untrusted document text: fenced, and unable to close the fence itself.
+        const pageText = `Page ${pageNo}.\n<<TEXT_LAYER>>\n${(textLayer || "(none)").replaceAll("<<", "< <")}\n<<END_TEXT_LAYER>>`;
         const res = await ai.models.generateContent({
           model: MODELS.flash,
           contents: [

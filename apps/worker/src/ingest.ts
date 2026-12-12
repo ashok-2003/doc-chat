@@ -3,7 +3,15 @@
 // version's page list first, then page parses together with a version write, then chunk contents and the version's
 // chunks in one transaction, then the switch. A deleted version surfaces as a write that finds it gone (GoneError, which
 // rolls its transaction back), a foreign-key violation, or NotFoundError; the job then stops with "gone".
-import { MODELS, PRICES, type OnUsage, type Providers, type SpendGuard, BudgetExhaustedError } from "@doc-chat/ai";
+import {
+  MAX_OUTPUT,
+  MODELS,
+  PRICES,
+  type OnUsage,
+  type Providers,
+  type SpendGuard,
+  BudgetExhaustedError,
+} from "@doc-chat/ai";
 import {
   MissingChunkContentError,
   NotFoundError,
@@ -23,8 +31,11 @@ import {
   type UserTx,
 } from "@doc-chat/db";
 import {
+  CROSS_CHECK_MIN_CHARS,
   CorruptFileError,
   EncryptedPdfError,
+  MIN_PAGE_CHARS,
+  READER_PROMPT,
   buildPrefix,
   chunkBlocks,
   chunkHash,
@@ -36,20 +47,26 @@ import {
   markdownToBlocks,
   mergeCrossPageTables,
   normalizeForHash,
+  crossCheckNumbers,
   readPdfTextLayer,
   removeRepeatedHeadersFooters,
+  renderPagePng,
+  routePages,
   sha256Hex,
   sniffKind,
+  tableShapeOk,
   textToBlocks,
   type Block,
   type Page,
+  type PageRoute,
+  type TextLayerPage,
 } from "@doc-chat/rag";
 import { ERROR_MESSAGES, LIMITS, PROCESSING_STATUSES, RAG, type VersionStats } from "@doc-chat/shared";
 import type { Pool } from "pg";
 import { GENERIC_FAILURE, GoneError, ValidationError, pgCode } from "./errors.js";
 
-/** Text layer v1. Task 17 extends the version string with the page reader's model. */
-export const PARSER_VERSION = "tl1";
+/** Text layer v1 + the page reader's model + reader prompt/rules v1: changing any of them invalidates the page cache. */
+export const PARSER_VERSION = `tl1+${MODELS.flash}+r1`;
 
 /** What the ingest needs of the object store (structurally the API's ObjectStore). */
 export type IngestStore = { get(key: string): Promise<Uint8Array> };
@@ -228,7 +245,7 @@ async function parse(
 
 /** A page's blocks as Markdown, which is what page_parses stores; blocks always come back through markdownToBlocks. */
 function blocksToMarkdown(blocks: Block[]): string {
-  // Table blocks never occur in a text-layer page (the PDF reader emits headings and paragraphs only); the AI page reader (Task 17) will store tables as HTML.
+  // Table blocks never occur in a text-layer page (the PDF reader emits headings and paragraphs only); the AI page reader stores tables as HTML.
   return blocks
     .flatMap((b) =>
       b.type === "heading"
@@ -240,6 +257,31 @@ function blocksToMarkdown(blocks: Block[]): string {
     .join("\n\n");
 }
 
+const IMAGE_TOKENS = 2_000; // generous input estimate for one rendered page (Gemini bills a 1224 x 1584 image far below this)
+
+/** Upper bound for one page read: the image, the prompt and text hint in, and the whole output allowance out. */
+function estimateReadUsd(hintChars: number): number {
+  const price = PRICES[MODELS.flash];
+  const input = IMAGE_TOKENS + Math.ceil((READER_PROMPT.length + hintChars) / 3);
+  return (input * price.inPerM + MAX_OUTPUT.readPage * price.outPerM) / 1_000_000;
+}
+
+const nextUtcMidnight = (now: Date): Date =>
+  new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+
+/**
+ * What a page is cached under. A hard page without text is hashed by its rendered image (its text layer says nothing);
+ * a page with invisible text gets its own namespace so no cached text-layer parse (which holds that text) can be served
+ * to it; every other page is hashed by its normalized text.
+ */
+async function pageHash(bytes: Uint8Array, p: TextLayerPage, route: PageRoute): Promise<string> {
+  if (route.hard && p.charCount < MIN_PAGE_CHARS) return sha256Hex(await renderPagePng(bytes, p.pageNo));
+  if (route.reasons.includes("invisible-text")) return sha256Hex(`invisible-text\n${normalizeForHash(p.text)}`);
+  return sha256Hex(p.text.trim() ? normalizeForHash(p.text) : `blank-page:${p.pageNo}`);
+}
+
+type PageParse = { markdown: string; confidence: "high" | "low"; source: "text_layer" | "ai" };
+
 async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Promise<Parsed> {
   const db = <T>(fn: (tx: UserTx) => Promise<T>): Promise<T> => withUser(deps.pool, job.userId, fn);
   const info = await inspectPdf(bytes);
@@ -248,9 +290,15 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
     throw new ValidationError(`This PDF has ${info.pages} pages; the limit is ${LIMITS.file.maxPages}.`);
 
   const layer = await readPdfTextLayer(bytes);
-  // A page without any text keeps its own hash until the page reader hashes the rendered image.
-  const hashes = layer.map((p) => sha256Hex(p.text.trim() ? normalizeForHash(p.text) : `blank-page:${p.pageNo}`));
+  const routes = await routePages(bytes, layer);
+  const hashes: string[] = [];
+  for (const [i, p] of layer.entries()) hashes.push(await pageHash(bytes, p, routes[i]!));
   const hidden = layer.filter((p) => p.hasInvisibleText).map((p) => p.pageNo);
+  deps.log?.("pages_routed", {
+    versionId: job.versionId,
+    pages: layer.length,
+    hard: routes.filter((r) => r.hard).length,
+  });
 
   await db(async (tx) => {
     await writeVersionPages(
@@ -262,50 +310,111 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
       throw new GoneError();
   });
 
-  const readable = layer.flatMap((p, i) => (p.hasInvisibleText ? [] : [hashes[i]!]));
-  const cached = await db((tx) => getPageParses(tx, readable, PARSER_VERSION));
+  const cached = await db((tx) => getPageParses(tx, hashes, PARSER_VERSION));
+  const { onUsage, cost } = meter(deps, job);
+  const reader = deps.ai(onUsage).reader;
 
-  const pending = new Map<string, { pageHash: string; markdown: string }>();
+  const pending = new Map<string, PageParse & { pageHash: string }>();
+  const fresh = new Map<string, PageParse>(); // parses made in this run: a page that repeats is parsed once
   const lowPages = new Set<number>();
   const pages: Page[] = [];
   let done = 0;
   let reused = 0;
+  let aiRead = 0;
   const flush = async (): Promise<void> => {
-    const rows = [...pending.values()].map((r) => ({
-      ...r,
-      parserVersion: PARSER_VERSION,
-      confidence: "high" as const,
-      source: "text_layer" as const,
-    }));
+    const rows = [...pending.values()].map((r) => ({ ...r, parserVersion: PARSER_VERSION }));
     pending.clear();
     await db(async (tx) => {
       await putPageParses(tx, rows);
-      if (!(await guarded(tx, job.versionId, { stats: { pagesDone: done, pagesReused: reused } })))
+      if (!(await guarded(tx, job.versionId, { stats: { pagesDone: done, pagesReused: reused, pagesAiRead: aiRead } })))
         throw new GoneError();
     });
   };
 
-  for (const [i, p] of layer.entries()) {
-    const hash = hashes[i]!;
-    let blocks: Block[] = [];
-    // Hidden text: no text at all from this page until the AI page reader reads it (Task 17).
-    if (!p.hasInvisibleText) {
-      const hit = cached.get(hash);
-      let markdown: string;
-      if (hit) {
-        reused++;
-        markdown = hit.markdown;
-        if (hit.confidence === "low") lowPages.add(p.pageNo);
-      } else {
-        markdown = blocksToMarkdown(p.blocks);
-        pending.set(hash, { pageHash: hash, markdown });
-      }
-      blocks = markdownToBlocks(markdown, p.pageNo);
+  /** Reads one hard page with the AI page reader; null when the page may not be read and contributes no text. */
+  const readHard = async (p: TextLayerPage, route: PageRoute): Promise<(PageParse & { cache: boolean }) | null> => {
+    const invisible = route.reasons.includes("invisible-text");
+    const garbled = route.reasons.includes("garbled");
+    // The text layer of a hidden-text page is an injection vector and a garbled one is noise: the reader sees neither.
+    const hint = invisible || garbled ? "" : p.text;
+    if ((await deps.spend.takeAiPages(job.userId, 1)) < 1) {
+      if (invisible) return null;
+      throw new BudgetExhaustedError("user_pages", nextUtcMidnight((deps.now ?? (() => new Date()))()));
     }
-    const lines = blocks.flatMap((b) => (b.type === "table" ? [] : b.text.split("\n")));
-    pages.push({ pageNo: p.pageNo, blocks, lines });
-    done++;
-    if (done % PAGE_PROGRESS_EVERY === 0 && done < layer.length) await flush();
+    const estimate = estimateReadUsd(hint.length);
+    try {
+      await deps.spend.reserve("reading", estimate);
+    } catch (error) {
+      if (invisible && error instanceof BudgetExhaustedError) return null;
+      throw error;
+    }
+    cost.usd = 0;
+    let ai: string;
+    try {
+      const png = await renderPagePng(bytes, p.pageNo);
+      aiRead++;
+      ai = await reader.readPage({ png, textLayer: hint, pageNo: p.pageNo, prompt: READER_PROMPT });
+    } catch (error) {
+      await settle(deps, estimate, cost.usd);
+      if (error instanceof BudgetExhaustedError) throw error;
+      // One page the reader cannot read must not fail the document: keep the text layer where it can be trusted, flag the
+      // page, and do not cache it, so a re-upload tries again.
+      deps.log?.("page_read_failed", {
+        versionId: job.versionId,
+        pageNo: p.pageNo,
+        errName: error instanceof Error ? error.name : "unknown",
+      });
+      const trusted = !invisible && !garbled;
+      return {
+        markdown: trusted ? blocksToMarkdown(p.blocks) : "",
+        confidence: "low",
+        source: "text_layer",
+        cache: false,
+      };
+    }
+    await settle(deps, estimate, cost.usd);
+    // The text layer vouches for the reader's numbers only where it is trustworthy and long enough to say something.
+    if (!invisible && !garbled && p.text.trim().length >= CROSS_CHECK_MIN_CHARS) {
+      if (!crossCheckNumbers(ai, p.text).ok)
+        return { markdown: blocksToMarkdown(p.blocks), confidence: "low", source: "text_layer", cache: true };
+      return { markdown: ai, confidence: "high", source: "ai", cache: true };
+    }
+    return { markdown: ai, confidence: tableShapeOk(ai) ? "high" : "low", source: "ai", cache: true };
+  };
+
+  try {
+    for (const [i, p] of layer.entries()) {
+      const hash = hashes[i]!;
+      const route = routes[i]!;
+      let parse: PageParse | null | undefined = cached.get(hash) ?? fresh.get(hash);
+      if (cached.has(hash)) reused++;
+      if (!parse) {
+        let made: (PageParse & { cache: boolean }) | null;
+        if (route.hard) made = await readHard(p, route);
+        else made = { markdown: blocksToMarkdown(p.blocks), confidence: "high", source: "text_layer", cache: true };
+        if (made) {
+          const { cache, ...stored } = made;
+          parse = stored;
+          if (cache) {
+            fresh.set(hash, stored);
+            pending.set(hash, { pageHash: hash, ...stored });
+          }
+        }
+      }
+      let blocks: Block[] = [];
+      if (parse) {
+        if (parse.confidence === "low") lowPages.add(p.pageNo);
+        blocks = markdownToBlocks(parse.markdown, p.pageNo);
+      }
+      const lines = blocks.flatMap((b) => (b.type === "table" ? [] : b.text.split("\n")));
+      pages.push({ pageNo: p.pageNo, blocks, lines });
+      done++;
+      if (done % PAGE_PROGRESS_EVERY === 0 && done < layer.length) await flush();
+    }
+  } catch (error) {
+    // A budget pause keeps what was read so far: the resumed job finds those pages in the cache.
+    if (error instanceof BudgetExhaustedError) await flush();
+    throw error;
   }
   await flush();
   if (lowPages.size > 0) {
@@ -316,6 +425,16 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
   }
 
   return { blocks: mergeCrossPageTables(removeRepeatedHeadersFooters(pages)), forceFlag: false, lowPages };
+}
+
+/** Reports every provider call's cost to ai_usage for the job's user and sums it into `cost` (for the reserve/settle pair around a call). */
+function meter(deps: IngestDeps, job: IngestJob): { onUsage: OnUsage; cost: { usd: number } } {
+  const cost = { usd: 0 };
+  const onUsage: OnUsage = async (u) => {
+    cost.usd += u.costUsd;
+    await withUser(deps.pool, job.userId, (tx) => insertAiUsage(tx, u));
+  };
+  return { onUsage, cost };
 }
 
 // ---- chunks ----
@@ -353,11 +472,7 @@ type EmbeddedRow = ChunkRow & { embedding: number[] };
 async function embedAndWrite(deps: IngestDeps, job: IngestJob, chunks: ChunkRow[]): Promise<void> {
   const { pool } = deps;
   const db = <T>(fn: (tx: UserTx) => Promise<T>): Promise<T> => withUser(pool, job.userId, fn);
-  const cost = { usd: 0 };
-  const onUsage: OnUsage = async (u) => {
-    cost.usd += u.costUsd;
-    await db((tx) => insertAiUsage(tx, u));
-  };
+  const { onUsage, cost } = meter(deps, job);
   const embedder = deps.ai(onUsage).embedder;
 
   const unique = new Map<string, ChunkRow>();
