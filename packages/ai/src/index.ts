@@ -9,3 +9,4 @@ export * from "./voyage.js";
 export * from "./fake.js";
 export * from "./providers.js";
 export * from "./spend-guard.js";
+export * from "./trace.js";

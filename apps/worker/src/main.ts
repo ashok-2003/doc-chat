@@ -1,4 +1,4 @@
-import { createProviders, createSpendGuard } from "@doc-chat/ai";
+import { createProviders, createSpendGuard, createTracer } from "@doc-chat/ai";
 import { withoutEmpty } from "@doc-chat/api/env";
 import { createS3Store } from "@doc-chat/api/object-store";
 import { createPool } from "@doc-chat/db";
@@ -48,6 +48,8 @@ const pool = createPool(config.DATABASE_URL_RUNTIME);
 const redis = new Redis(config.REDIS_URL);
 pool.on("error", (error) => log.error({ errName: error.name, errCode: pgCode(error) }, "database pool error"));
 
+const tracer = createTracer(process.env, { onError: (errName) => log.warn({ errName }, "tracing error") });
+
 const worker = await startWorker({
   migratorUrl: config.DATABASE_URL_MIGRATOR,
   log: (event, fields) => log.info(fields, event),
@@ -56,6 +58,7 @@ const worker = await startWorker({
     store: createS3Store(config),
     ai: (onUsage) => createProviders(config, onUsage),
     spend: createSpendGuard(redis),
+    tracer,
   },
 });
 log.info("worker started");
@@ -66,6 +69,7 @@ async function shutdown(): Promise<void> {
   closing = true;
   log.info("shutting down");
   await worker.stop();
+  await tracer.shutdown();
   await pool.end();
   await redis.quit();
 }

@@ -1,4 +1,4 @@
-import { createProviders, createSpendGuard } from "@doc-chat/ai";
+import { createProviders, createSpendGuard, createTracer } from "@doc-chat/ai";
 import { createPool, migrate } from "@doc-chat/db";
 import { Redis } from "ioredis";
 import { pino } from "pino";
@@ -26,6 +26,9 @@ const errorFields = (error: unknown) => {
 pool.on("error", (error) => log.error(errorFields(error), "database pool error"));
 const queue = await startQueue(config.DATABASE_URL_RUNTIME, (error) => log.error(errorFields(error), "queue error"));
 
+// Without Langfuse keys this is a no-op tracer. A tracing failure is logged by error name only and never reaches a request.
+const tracer = createTracer(process.env, { onError: (errName) => log.warn({ errName }, "tracing error") });
+
 const app = createApp(
   {
     pool,
@@ -35,6 +38,7 @@ const app = createApp(
     ai: (onUsage) => createProviders(config, onUsage),
     spend: createSpendGuard(redis),
     config,
+    tracer,
   },
   log,
 );
@@ -52,6 +56,7 @@ async function shutdown(): Promise<void> {
   log.info("shutting down");
   await new Promise<void>((resolve) => server.close(() => resolve()));
   await queue.stop();
+  await tracer.shutdown();
   await pool.end();
   await redis.quit();
 }

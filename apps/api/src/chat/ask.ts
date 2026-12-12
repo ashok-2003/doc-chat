@@ -8,16 +8,21 @@
 // ai_usage row in a short transaction of its own (never inside a longer one), and the recorder also tells the chat
 // pool what each call really cost.
 //
-// Never log or trace the question, the answer, quotes or document text from here: ids, counts and timings only.
+// Never log or trace the question, the answer, quotes or document text from here: ids, counts and timings only. The
+// Langfuse trace (spec §14) wraps each stage in a span; spans carry counts, scores, tokens and cost, through the
+// SafeAttrs guard of @doc-chat/ai, and `deps.tracer` defaults to a no-op.
 import {
   BudgetExhaustedError,
   costOf,
   judgePrompt,
   MAX_OUTPUT,
   MODELS,
+  noopTracer,
   rewritePrompt,
   type ChatTurn,
   type OnUsage,
+  type Span,
+  type Tracer,
   type UsageKind,
 } from "@doc-chat/ai";
 import {
@@ -55,7 +60,9 @@ import type { AppDeps } from "../deps.js";
 /** Evals switch these for the ablation table; the app uses all on. Claim verification is never switched off. */
 export type AskOptions = { mode: "vector" | "hybrid"; rerank: boolean; gates: boolean };
 
-export type AskDeps = Pick<AppDeps, "pool" | "ai" | "spend"> & { caches?: Caches };
+export type AskDeps = Pick<AppDeps, "pool" | "ai" | "spend" | "tracer"> & { caches?: Caches };
+
+const NO_TRACER = noopTracer();
 
 export type AskInput = {
   userId: string;
@@ -162,12 +169,18 @@ class VerifiedAnswer {
     private readonly signal: AbortSignal,
   ) {}
 
+  /** How many claims failed verification (for the trace). */
+  dropped = 0;
+
   /** Verifies a claim and emits it; one that fails verification, is empty or was already emitted is dropped. */
   offer(raw: RawClaim, units: ContextUnit[]): void {
     const key = normalizeForMatch(raw.text);
     if (key === "" || this.emittedTexts.has(key)) return;
     const verified = verifyClaim(raw, units);
-    if (!verified) return;
+    if (!verified) {
+      this.dropped++;
+      return;
+    }
     this.signal.throwIfAborted(); // the asker is gone: nothing more goes out or into the saved answer
 
     const ns: number[] = [];
@@ -204,12 +217,36 @@ class VerifiedAnswer {
  * (`signal` aborted: the claims emitted so far) or failed. The question itself must already be saved. Throws only for
  * unexpected failures, after saving the answer as failed when it can.
  */
-export async function ask(
+export function ask(
   deps: AskDeps,
   i: AskInput,
   emit: (e: SseEvent) => void,
   signal: AbortSignal,
   opts: AskOptions = ALL_ON,
+): Promise<{ messageId: string; status: AskStatus }> {
+  const tracer: Tracer = deps.tracer ?? NO_TRACER;
+  return tracer.trace(
+    "question",
+    {
+      userId: i.userId,
+      conversationId: i.conversationId,
+      firstTurn: i.firstTurn ?? false,
+      documents: i.documentIds?.length ?? null,
+      mode: opts.mode,
+      rerank: opts.rerank,
+      gates: opts.gates,
+    },
+    (t) => askTraced(deps, i, emit, signal, opts, t),
+  );
+}
+
+async function askTraced(
+  deps: AskDeps,
+  i: AskInput,
+  emit: (e: SseEvent) => void,
+  signal: AbortSignal,
+  opts: AskOptions,
+  trace: Span,
 ): Promise<{ messageId: string; status: AskStatus }> {
   const { pool, spend } = deps;
   const { userId, question } = i;
@@ -220,15 +257,31 @@ export async function ask(
 
   const spent = new Map<UsageKind, { usd: number; calls: number }>();
   let chatTokens = 0;
+  let allTokens = 0; // every kind, for the trace
+  const spentUsd = (): number => [...spent.values()].reduce((sum, s) => sum + s.usd, 0);
   const onUsage: OnUsage = async (u) => {
     const s = spent.get(u.kind) ?? { usd: 0, calls: 0 };
     spent.set(u.kind, { usd: s.usd + u.costUsd, calls: s.calls + 1 });
+    allTokens += u.inputTokens + u.outputTokens;
     if (CHAT_KINDS.has(u.kind)) chatTokens += u.inputTokens + u.outputTokens;
     await withUser(pool, userId, (tx) => insertAiUsage(tx, u));
   };
   const providers = deps.ai(onUsage);
   const answer = new VerifiedAnswer(emit, signal);
   let partly: DoneEvent["partlySearchable"] = [];
+
+  /** A span for one stage with what it cost (USD, tokens) when it ends, however it ends. Latency is the span's own. */
+  function stage<T>(name: string, fn: (s: Span) => Promise<T>): Promise<T> {
+    return trace.span(name, async (s) => {
+      const usd = spentUsd();
+      const tokens = allTokens;
+      try {
+        return await fn(s);
+      } finally {
+        s.set({ costUsd: spentUsd() - usd, tokens: allTokens - tokens });
+      }
+    });
+  }
 
   /**
    * Holds `estimate` in the chat pool for the call, then settles it to what the call really cost. A call that never
@@ -426,7 +479,11 @@ export async function ask(
       : null;
     if (pre && i.firstTurn) {
       emit({ type: "progress", stage: "searching", message: searchingMessage(documentIds) });
-      const copied = await copyCachedAnswer(keyFor(pre.rev));
+      const copied = await stage("answer_cache", async (s) => {
+        const hit = await copyCachedAnswer(keyFor(pre.rev));
+        s.set({ hit: hit !== null });
+        return hit;
+      });
       if (copied) {
         partly = pre.partly;
         return copied;
@@ -434,35 +491,69 @@ export async function ask(
     }
     await spend.assertChatTokens(userId);
     if (!(pre && i.firstTurn)) emit({ type: "progress", stage: "searching", message: searchingMessage(documentIds) });
-    if (!i.firstTurn) query = await standalone();
+    if (!i.firstTurn) {
+      query = await stage("rewrite", async (s) => {
+        const out = await standalone();
+        s.set({ turns: Math.min(i.history.length, RAG.history.messages), changed: out !== question });
+        return out;
+      });
+    }
 
-    let ranked: Candidate[] | null = pre ? await cachedRetrieval(keyFor(pre.rev)) : null;
+    let ranked: Candidate[] | null = pre
+      ? await stage("retrieval_cache", async (s) => {
+          const hit = await cachedRetrieval(keyFor(pre.rev));
+          s.set({ hit: hit !== null, size: hit?.length ?? 0 });
+          return hit;
+        })
+      : null;
     let revUsed = pre?.rev ?? 0;
     if (ranked) {
       partly = pre!.partly;
     } else {
-      let embedding = await caches?.queryEmbedding.get(userId, query, providers.embedder.model);
-      if (!embedding) {
-        embedding = await providers.embedder.embedQuery(query);
-        await caches?.queryEmbedding.set(userId, query, providers.embedder.model, embedding);
-      }
+      const embedding = await stage("embed", async (s) => {
+        let cached = await caches?.queryEmbedding.get(userId, query, providers.embedder.model);
+        s.set({ cached: Boolean(cached) });
+        if (!cached) {
+          cached = await providers.embedder.embedQuery(query);
+          await caches?.queryEmbedding.set(userId, query, providers.embedder.model, cached);
+        }
+        return cached;
+      });
       signal.throwIfAborted();
-      const found = await withUser(pool, userId, async (tx) => ({
-        rev: caches ? await getCorpusRev(tx) : 0,
-        candidates: await hybridSearch(tx, {
-          embedding,
-          text: query,
-          exactIds: extractExactIds(query),
-          embedModel: providers.embedder.model,
-          documentIds,
-          mode: opts.mode,
-          limit: RAG.fusedK,
-        }),
-        partly: await partlySearchable(tx),
-      }));
+      const found = await stage("search", async (s) => {
+        const exactIds = extractExactIds(query);
+        const out = await withUser(pool, userId, async (tx) => ({
+          rev: caches ? await getCorpusRev(tx) : 0,
+          candidates: await hybridSearch(tx, {
+            embedding,
+            text: query,
+            exactIds,
+            embedModel: providers.embedder.model,
+            documentIds,
+            mode: opts.mode,
+            limit: RAG.fusedK,
+          }),
+          partly: await partlySearchable(tx),
+        }));
+        // hybridSearch fuses its lists in SQL and reports only the fused list, so that is what is counted here.
+        s.set({ fused: out.candidates.length, exactIdsInQuery: exactIds.length, partlySearchable: out.partly.length });
+        return out;
+      });
       partly = found.partly;
       revUsed = found.rev;
-      ranked = await rerank(found.candidates);
+      const fused = found.candidates;
+      ranked = await stage("rerank", async (s) => {
+        const out = await rerank(fused);
+        const scores = out.flatMap((c) => (c.rerank === null ? [] : [c.rerank]));
+        s.set({
+          candidates: fused.length,
+          kept: out.length,
+          scores,
+          // Reranking was wanted and there was something to rank, but the list came back in the fused order.
+          fallback: opts.rerank && fused.length > 0 && scores.length === 0,
+        });
+        return out;
+      });
       // Retrieval calls are not reserved ahead (fractions of a cent), but what they cost still counts in the pool.
       const retrievalUsd = (spent.get("embed")?.usd ?? 0) + (spent.get("rerank")?.usd ?? 0);
       if (retrievalUsd > 0) await spend.settle("chat", 0, retrievalUsd);
@@ -478,28 +569,54 @@ export async function ask(
     if (hits.length === 0) return { status: "insufficient", missing: null };
     const scores = ranked.flatMap((c) => (c.rerank === null ? [] : [c.rerank]));
     const gate = opts.gates ? decideGate(scores.length > 0 ? Math.max(...scores) : null, RAG.gate) : "answer";
+    await trace.span("gate", async (s) =>
+      s.set({
+        decision: gate,
+        topScore: scores.length > 0 ? Math.max(...scores) : null,
+        ranked: ranked.length,
+        hits: hits.length,
+      }),
+    );
     if (gate === "abstain") return { status: "insufficient", missing: null };
     if (gate === "judge") {
       emit({ type: "progress", stage: "checking", message: PROGRESS.checking });
-      const verdict = await judge(hits);
+      const verdict = await stage("judge", async (s) => {
+        const out = await judge(hits);
+        s.set({ sufficient: out ? out.sufficient : null, noVerdict: out === null });
+        return out;
+      });
       if (verdict && !verdict.sufficient) return { status: "insufficient", missing: verdict.missing.trim() || null };
     }
     signal.throwIfAborted();
 
-    const neighbors = await withUser(pool, userId, (tx) =>
-      neighborChunks(
-        tx,
-        hits.map((h) => ({ versionId: h.versionId, ordinal: h.ordinal })),
-        RAG.neighborRadius,
-        providers.embedder.model,
-      ),
-    );
-    const units = buildContextUnits(hits, neighbors, {
-      perUnitTokens: RAG.perUnitTokens,
-      totalTokens: RAG.contextTokens,
+    const { units, prompt } = await stage("context", async (s) => {
+      const neighbors = await withUser(pool, userId, (tx) =>
+        neighborChunks(
+          tx,
+          hits.map((h) => ({ versionId: h.versionId, ordinal: h.ordinal })),
+          RAG.neighborRadius,
+          providers.embedder.model,
+        ),
+      );
+      const built = buildContextUnits(hits, neighbors, {
+        perUnitTokens: RAG.perUnitTokens,
+        totalTokens: RAG.contextTokens,
+      });
+      const builtPrompt = withHistory(buildAnswerPrompt(question, built, newBoundary()), question, i.history);
+      s.set({ neighbors: neighbors.length, units: built.length, promptTokens: promptTokens(builtPrompt) });
+      return { units: built, prompt: builtPrompt };
     });
-    const prompt = withHistory(buildAnswerPrompt(question, units, newBoundary()), question, i.history);
-    return generate(prompt, units);
+    return stage("generation", async (s) => {
+      try {
+        return await generate(prompt, units);
+      } finally {
+        s.set({
+          claimsEmitted: answer.claims.length,
+          claimsDropped: answer.dropped,
+          citations: answer.citations.length,
+        });
+      }
+    });
   }
 
   let outcome: Outcome;
@@ -522,6 +639,14 @@ export async function ask(
     }
   }
 
+  trace.set({
+    status: outcome.status,
+    claims: answer.claims.length,
+    claimsDropped: answer.dropped,
+    citations: answer.citations.length,
+    costUsd: spentUsd(),
+    tokens: allTokens,
+  });
   const save = () =>
     withUser(pool, userId, (tx) =>
       saveAnswer(tx, {
