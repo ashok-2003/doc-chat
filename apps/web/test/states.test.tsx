@@ -63,7 +63,7 @@ describe("StatusLine, one row per status", () => {
   it("needs_decision: amber dot and word (the prompt itself is tested in NewVersionPrompt.test.tsx)", () => {
     const el = status(doc("needs_decision"));
     expect(el).toHaveTextContent("Needs your decision");
-    expect(el.querySelector("[data-dot]")).toHaveClass("bg-status-amber");
+    expect(el.querySelector("[data-dot]")).toBeNull(); // the prompt is the visible state; the word is for screen readers
   });
 });
 

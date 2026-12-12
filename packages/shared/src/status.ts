@@ -36,6 +36,10 @@ export const VersionStatsSchema = z.object({
   flaggedChunks: z.number().optional(),
   partial: z.object({ searchablePages: z.number(), totalPages: z.number() }).optional(),
   similarTo: z.object({ documentId: z.string(), title: z.string(), match: z.number() }).optional(),
+  /** The user's answer to "this looks like a new version": recorded so no retry or re-sent job asks again. */
+  decision: z.enum(["replace", "separate"]).optional(),
+  /** Set once the version has passed the similarity step (found nothing similar): a retry does not repeat it. */
+  similarityChecked: z.boolean().optional(),
   resumeAt: z.string().nullable().optional(),
 });
 export type VersionStats = z.infer<typeof VersionStatsSchema>;

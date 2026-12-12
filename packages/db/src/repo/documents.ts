@@ -303,6 +303,7 @@ export async function decideNewVersion(
   }
   const moved = await setVersionState(tx, versionId, {
     status: "queued",
+    stats: { decision: action },
     clearStats: ["similarTo"],
     from: ["needs_decision"],
   });

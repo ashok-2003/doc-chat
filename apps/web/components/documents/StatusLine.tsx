@@ -35,32 +35,36 @@ export function StatusLine({ d, nextVersionNo }: { d: DocumentDto; nextVersionNo
     <div data-testid="status-line" className="text-xs text-ink-muted">
       <p className="flex flex-wrap items-center gap-x-2">
         <span className="num">v{v.versionNo}</span>
-        <span className="inline-flex items-center gap-1.5 text-ink">
-          <span data-dot className={`size-2 shrink-0 rounded-full ${DOT[v.status]}`} aria-hidden />
-          <span>
-            {WORD[v.status]}
-            {v.status === "reading" && pagesTotal !== undefined && (
-              <>
-                {" "}
-                <N>
-                  {pagesDone ?? 0} / {pagesTotal}
-                </N>{" "}
-                pages
-                {pagesAiRead ? (
-                  <>
-                    {" "}
-                    · <N>{pagesAiRead}</N> sent to AI reader
-                  </>
-                ) : null}
-              </>
-            )}
-            {v.status === "waiting_budget" && partial && (
-              <>
-                : <N>{partial.searchablePages}</N> of <N>{partial.totalPages}</N> pages searchable
-              </>
-            )}
+        {v.status === "needs_decision" ? (
+          <span className="sr-only">{WORD[v.status]}</span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 text-ink">
+            <span data-dot className={`size-2 shrink-0 rounded-full ${DOT[v.status]}`} aria-hidden />
+            <span>
+              {WORD[v.status]}
+              {v.status === "reading" && pagesTotal !== undefined && (
+                <>
+                  {" "}
+                  <N>
+                    {pagesDone ?? 0} / {pagesTotal}
+                  </N>{" "}
+                  pages
+                  {pagesAiRead ? (
+                    <>
+                      {" "}
+                      · <N>{pagesAiRead}</N> sent to AI reader
+                    </>
+                  ) : null}
+                </>
+              )}
+              {v.status === "waiting_budget" && partial && (
+                <>
+                  : <N>{partial.searchablePages}</N> of <N>{partial.totalPages}</N> pages searchable
+                </>
+              )}
+            </span>
           </span>
-        </span>
+        )}
         {v.status === "ready" && v.pages !== null && <span className="num">{v.pages} pp</span>}
       </p>
       {v.status === "needs_decision" && <NewVersionPrompt d={d} nextVersionNo={nextVersionNo} />}

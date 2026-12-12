@@ -164,6 +164,54 @@ describe("new version detection", () => {
     expect((await version(env, u, v1.versionId))?.status).toBe("ready");
   });
 
+  it("the sweeper re-sending a version the user kept separate does not hold it again", async () => {
+    const u = await newUser(env);
+    const { deps } = makeDeps(env);
+    const v1 = await upload(env, u, { name: "a.pdf", title: "Contract", bytes: await makePdf(contract(6)) });
+    await ingestVersion(deps, v1);
+    const v2 = await upload(env, u, { name: "a-copy.pdf", bytes: await makePdf([...contract(6), clause(981)]) });
+    expect(await ingestVersion(deps, v2)).toBe("needs_decision");
+    await decide(u, v2.versionId, "separate");
+    // a re-sent job carries no skipSimilarity
+    expect(await ingestVersion(deps, { userId: u, versionId: v2.versionId })).toBe("done");
+    expect((await version(env, u, v2.versionId))?.stats.decision).toBe("separate");
+  });
+
+  it("a retried job for a replaced version, or one already compared, is not held again", async () => {
+    const u = await newUser(env);
+    const { deps } = makeDeps(env);
+    const v1 = await upload(env, u, { name: "a.pdf", title: "Contract", bytes: await makePdf(contract(6)) });
+    await ingestVersion(deps, v1);
+    const v2 = await upload(env, u, { name: "a-copy.pdf", bytes: await makePdf([...contract(6), clause(982)]) });
+    await ingestVersion(deps, v2);
+    await decide(u, v2.versionId, "replace");
+    // a crash before the work: the version is back in "reading" and the same job runs again
+    await withUser(env.pool, u, (tx) =>
+      tx.client.query("UPDATE document_versions SET status = 'reading' WHERE id = $1", [v2.versionId]),
+    );
+    expect(await ingestVersion(deps, v2)).toBe("done");
+
+    // a version that was not similar passes the check once; a retry does not compare again
+    const other = await upload(env, u, { name: "o.pdf", bytes: await makePdf(contract(4, 700)) });
+    expect(await ingestVersion(deps, other)).toBe("done");
+    expect((await version(env, u, other.versionId))?.stats.similarityChecked).toBe(true);
+    const twin = await upload(env, u, { name: "t.pdf", bytes: await makePdf(contract(4, 800)) });
+    await withUser(env.pool, u, (tx) =>
+      tx.client.query(
+        "UPDATE document_versions SET status = 'reading', stats = stats || '{\"similarityChecked\": true}' WHERE id = $1",
+        [twin.versionId],
+      ),
+    );
+    // its pages now equal another document's, yet it was already checked
+    await withUser(env.pool, u, (tx) =>
+      tx.client.query(
+        "UPDATE document_versions SET file_key = (SELECT file_key FROM document_versions WHERE id = $1) WHERE id = $2",
+        [other.versionId, twin.versionId],
+      ),
+    );
+    expect(await ingestVersion(deps, twin)).toBe("done");
+  });
+
   it("the README example holds: one inserted page and an edited clause re-read one page and re-embed a handful of chunks", async () => {
     const u = await newUser(env);
     const { deps } = makeDeps(env);

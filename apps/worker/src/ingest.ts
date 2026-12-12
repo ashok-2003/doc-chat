@@ -267,7 +267,9 @@ async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
   // A version uploaded as a document of its own (v1) is compared with the user's other documents on its first run, or a
   // retry of it before any reading. A run resumed after the reading budget ran out, one the user decided as "separate",
   // and a new version of a document are not compared.
-  const compare = ["queued", "reading"].includes(version.status) && version.versionNo === 1 && !job.skipSimilarity;
+  const mayCompare = ["queued", "reading"].includes(version.status) && version.versionNo === 1 && !job.skipSimilarity;
+  // A recorded decision or an earlier pass of the check makes it final, whatever the job data says (sweeper, retries).
+  const compare = mayCompare && !version.stats.decision && !version.stats.similarityChecked;
 
   await move({ status: "reading", error: null, stats: { resumeAt: null } });
   const bytes = await deps.store.get(version.fileKey);
@@ -425,6 +427,9 @@ async function parsePages(
   if (compare) {
     const similar = await db((tx) => similarDocument(tx, job.versionId));
     if (similar) return { blocks: [], forceFlag: false, lowPages: new Set(), similar };
+    await db(async (tx) => {
+      if (!(await guarded(tx, job.versionId, { stats: { similarityChecked: true } }))) throw new GoneError();
+    });
   }
 
   const cached = await db((tx) => getPageParses(tx, hashes, PARSER_VERSION));
