@@ -31,7 +31,7 @@ import {
 import { extractExactIds, mmr, normalizeForMatch, type Candidate } from "@doc-chat/rag";
 import { RAG, type SseEvent } from "@doc-chat/shared";
 import { RESULTS_DIR } from "./calibrate.js";
-import { ensureCorpus, EVAL_USER_ID } from "./corpus.js";
+import { ensureCorpus, EVAL_SMOKE_USER_ID, EVAL_USER_ID as EVAL_REAL_USER_ID } from "./corpus.js";
 import { fakeJudge, geminiJudge, type CorrectnessJudge } from "./judge.js";
 import { CONFIGS, injectionPass, relevance, summarize, type Config, type ItemResult, type RunFile } from "./metrics.js";
 import { load, loadCanaries, type GoldenItem } from "./schema.js";
@@ -113,6 +113,7 @@ export async function runEval(o: {
   const canaries = loadCanaries();
   const opts = OPTIONS[o.config];
   const fake = env.AI_PROVIDER === "fake";
+  const EVAL_USER_ID = fake ? EVAL_SMOKE_USER_ID : EVAL_REAL_USER_ID;
 
   if (!fake) {
     const estimate = estimateRunCostUsd(items.length);
@@ -151,12 +152,15 @@ export async function runEval(o: {
     : geminiJudge({ apiKey: env.GEMINI_API_KEY!, onUsage: record });
 
   try {
-    const { ingested, unfinished } = await ensureCorpus({
-      pool,
-      ai,
-      spend: unlimitedSpend,
-      log: (event, f) => console.log(`  ingest ${event} ${JSON.stringify(f)}`),
-    });
+    const { ingested, unfinished } = await ensureCorpus(
+      {
+        pool,
+        ai,
+        spend: unlimitedSpend,
+        log: (event, f) => console.log(`  ingest ${event} ${JSON.stringify(f)}`),
+      },
+      EVAL_USER_ID,
+    );
     if (unfinished.length > 0) {
       const message = `Ingest did not finish for: ${unfinished.join(", ")}.`;
       if (!fake) throw new Error(message);

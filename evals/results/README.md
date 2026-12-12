@@ -20,7 +20,7 @@ Needs the local stack (`pnpm services:up`) with migrations applied, and in the e
 4. `pnpm eval:report` writes `ablation.md` from the newest result of each config.
 
 Every run bypasses all caches and the demo spend pools. Its AI calls are recorded in `ai_usage` under the fixed eval user
-(`00000000-0000-4000-8000-0000e7a1e7a1`), and the run's cost is printed at the end.
+(`00000000-0000-4000-8000-0000e7a10001`; fake-provider smoke runs use a separate user, `...0000e7a1e7a1`, so fake embeddings never mix with the real corpus), and the run's cost is printed at the end.
 
 Smoke check without keys: `AI_PROVIDER=fake pnpm eval --config rerank --limit 5` (the scanned PDF cannot be read by the
 fake reader, so it is skipped there).
