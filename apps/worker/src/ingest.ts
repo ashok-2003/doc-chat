@@ -287,7 +287,7 @@ async function pageHash(renderer: PageRenderer, p: TextLayerPage, route: PageRou
 
 type PageParse = { markdown: string; confidence: "high" | "low"; source: "text_layer" | "ai" };
 
-  const db = <T>(fn: (tx: UserTx) => Promise<T>): Promise<T> => withUser(deps.pool, job.userId, fn);
+async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Promise<Parsed> {
   const info = await inspectPdf(bytes);
   if (info.encrypted) throw new ValidationError("This PDF is password-protected.");
   if (info.pages > LIMITS.file.maxPages)
