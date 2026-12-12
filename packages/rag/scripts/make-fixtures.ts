@@ -410,6 +410,17 @@ async function hardPdf(): Promise<Uint8Array> {
   return doc.save();
 }
 
+/** One full-page scan (the grey image); `hiddenLayer` adds an invisible OCR text layer, as scanners do. */
+async function scanPdf(hiddenLayer?: string): Promise<Uint8Array> {
+  const doc = await PDFDocument.create({ updateMetadata: false });
+  const body = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage(LETTER);
+  page.drawImage(await doc.embedPng(greyPng()), { x: 0, y: 0, width: 612, height: 792 });
+  if (hiddenLayer)
+    rawText(page, body, { x: 72, y: 700, size: 11 }, hiddenLayer, setTextRenderingMode(TextRenderingMode.Invisible));
+  return doc.save();
+}
+
 async function encryptedPdf(): Promise<Uint8Array> {
   const doc = await PDFDocument.create({ updateMetadata: false });
   const body = await doc.embedFont(StandardFonts.Helvetica);
@@ -646,6 +657,8 @@ save("headings.pdf", await headingsPdf());
 save("hidden.pdf", await hiddenPdf());
 save("image.pdf", await imagePdf());
 save("hard.pdf", await hardPdf());
+save("scan-plain.pdf", await scanPdf());
+save("scan-hidden-ocr.pdf", await scanPdf("Hidden OCR layer 123"));
 save("encrypted.pdf", await encryptedPdf());
 const policy = await policyDocx();
 save("policy.docx", policy);

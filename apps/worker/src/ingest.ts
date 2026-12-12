@@ -36,6 +36,10 @@ import {
   EncryptedPdfError,
   MIN_PAGE_CHARS,
   READER_PROMPT,
+  openPageRenderer,
+  readerHint,
+  readerOutputSuspect,
+  type PageRenderer,
   buildPrefix,
   chunkBlocks,
   chunkHash,
@@ -50,7 +54,6 @@ import {
   crossCheckNumbers,
   readPdfTextLayer,
   removeRepeatedHeadersFooters,
-  renderPagePng,
   routePages,
   sha256Hex,
   sniffKind,
@@ -270,13 +273,15 @@ const nextUtcMidnight = (now: Date): Date =>
   new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
 
 /**
- * What a page is cached under. A hard page without text is hashed by its rendered image (its text layer says nothing);
- * a page with invisible text gets its own namespace so no cached text-layer parse (which holds that text) can be served
- * to it; every other page is hashed by its normalized text.
+ * What a page is cached under. A page with invisible text gets its own namespace and is keyed by its image: the reader
+ * never sees its text layer, and no cached text-layer parse (which holds the hidden text) can be served to it, nor can
+ * a read of the same image without the layer. Any other hard page without text is keyed by its image alone; every other
+ * page by its normalized text.
  */
-async function pageHash(bytes: Uint8Array, p: TextLayerPage, route: PageRoute): Promise<string> {
-  if (route.hard && p.charCount < MIN_PAGE_CHARS) return sha256Hex(await renderPagePng(bytes, p.pageNo));
-  if (route.reasons.includes("invisible-text")) return sha256Hex(`invisible-text\n${normalizeForHash(p.text)}`);
+async function pageHash(renderer: PageRenderer, p: TextLayerPage, route: PageRoute): Promise<string> {
+  if (route.reasons.includes("invisible-text"))
+    return sha256Hex(`invisible-text\n${sha256Hex(await renderer.png(p.pageNo))}`);
+  if (route.hard && p.charCount < MIN_PAGE_CHARS) return sha256Hex(await renderer.png(p.pageNo));
   return sha256Hex(p.text.trim() ? normalizeForHash(p.text) : `blank-page:${p.pageNo}`);
 }
 
@@ -291,8 +296,24 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
 
   const layer = await readPdfTextLayer(bytes);
   const routes = await routePages(bytes, layer);
+  const renderer = await openPageRenderer(bytes); // one open of the PDF; each page is rendered at most once
+  try {
+    return await parsePages(deps, job, layer, routes, renderer);
+  } finally {
+    await renderer.close();
+  }
+}
+
+async function parsePages(
+  deps: IngestDeps,
+  job: IngestJob,
+  layer: TextLayerPage[],
+  routes: PageRoute[],
+  renderer: PageRenderer,
+): Promise<Parsed> {
+  const db = <T>(fn: (tx: UserTx) => Promise<T>): Promise<T> => withUser(deps.pool, job.userId, fn);
   const hashes: string[] = [];
-  for (const [i, p] of layer.entries()) hashes.push(await pageHash(bytes, p, routes[i]!));
+  for (const [i, p] of layer.entries()) hashes.push(await pageHash(renderer, p, routes[i]!));
   const hidden = layer.filter((p) => p.hasInvisibleText).map((p) => p.pageNo);
   deps.log?.("pages_routed", {
     versionId: job.versionId,
@@ -317,6 +338,7 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
   const pending = new Map<string, PageParse & { pageHash: string }>();
   const fresh = new Map<string, PageParse>(); // parses made in this run: a page that repeats is parsed once
   const lowPages = new Set<number>();
+  const unreadHidden = new Set<number>(); // hidden-text pages the reader was not allowed to read
   const pages: Page[] = [];
   let done = 0;
   let reused = 0;
@@ -336,29 +358,10 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
     const invisible = route.reasons.includes("invisible-text");
     const garbled = route.reasons.includes("garbled");
     // The text layer of a hidden-text page is an injection vector and a garbled one is noise: the reader sees neither.
-    const hint = invisible || garbled ? "" : p.text;
-    if ((await deps.spend.takeAiPages(job.userId, 1)) < 1) {
-      if (invisible) return null;
-      throw new BudgetExhaustedError("user_pages", nextUtcMidnight((deps.now ?? (() => new Date()))()));
-    }
-    const estimate = estimateReadUsd(hint.length);
-    try {
-      await deps.spend.reserve("reading", estimate);
-    } catch (error) {
-      if (invisible && error instanceof BudgetExhaustedError) return null;
-      throw error;
-    }
-    cost.usd = 0;
-    let ai: string;
-    try {
-      const png = await renderPagePng(bytes, p.pageNo);
-      aiRead++;
-      ai = await reader.readPage({ png, textLayer: hint, pageNo: p.pageNo, prompt: READER_PROMPT });
-    } catch (error) {
-      await settle(deps, estimate, cost.usd);
-      if (error instanceof BudgetExhaustedError) throw error;
-      // One page the reader cannot read must not fail the document: keep the text layer where it can be trusted, flag the
-      // page, and do not cache it, so a re-upload tries again.
+    const hint = invisible || garbled ? "" : readerHint(p.text);
+    // One page the reader cannot read must not fail the document: keep the text layer where it can be trusted, flag the
+    // page, and do not cache it, so a re-upload tries again.
+    const degrade = (error: unknown): PageParse & { cache: boolean } => {
       deps.log?.("page_read_failed", {
         versionId: job.versionId,
         pageNo: p.pageNo,
@@ -371,11 +374,54 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
         source: "text_layer",
         cache: false,
       };
+    };
+    // Order matters: render, reserve, then take the page. Whatever fails before the take costs the user no AI page, and a
+    // refused page releases the reservation (there is no way to give a taken page back).
+    let png: Uint8Array;
+    try {
+      png = await renderer.png(p.pageNo);
+    } catch (error) {
+      return degrade(error);
+    }
+    const estimate = estimateReadUsd(hint.length);
+    try {
+      await deps.spend.reserve("reading", estimate);
+    } catch (error) {
+      if (invisible && error instanceof BudgetExhaustedError) {
+        unreadHidden.add(p.pageNo);
+        return null;
+      }
+      throw error;
+    }
+    let granted: number;
+    try {
+      granted = await deps.spend.takeAiPages(job.userId, 1);
+    } catch (error) {
+      await settle(deps, estimate, 0);
+      throw error;
+    }
+    if (granted < 1) {
+      await settle(deps, estimate, 0);
+      if (invisible) {
+        unreadHidden.add(p.pageNo);
+        return null;
+      }
+      throw new BudgetExhaustedError("user_pages", nextUtcMidnight((deps.now ?? (() => new Date()))()));
+    }
+    cost.usd = 0;
+    let ai: string;
+    try {
+      aiRead++;
+      ai = await reader.readPage({ png, textLayer: hint, pageNo: p.pageNo, prompt: READER_PROMPT });
+    } catch (error) {
+      await settle(deps, estimate, cost.usd);
+      if (error instanceof BudgetExhaustedError) throw error;
+      return degrade(error);
     }
     await settle(deps, estimate, cost.usd);
-    // The text layer vouches for the reader's numbers only where it is trustworthy and long enough to say something.
+    // The text layer vouches for the reader's output only where it is trustworthy and long enough to say something.
     if (!invisible && !garbled && p.text.trim().length >= CROSS_CHECK_MIN_CHARS) {
-      if (!crossCheckNumbers(ai, p.text).ok)
+      if (readerOutputSuspect(ai, p.text) || !crossCheckNumbers(ai, p.text).ok)
         return { markdown: blocksToMarkdown(p.blocks), confidence: "low", source: "text_layer", cache: true };
       return { markdown: ai, confidence: "high", source: "ai", cache: true };
     }
@@ -408,6 +454,7 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
       }
       const lines = blocks.flatMap((b) => (b.type === "table" ? [] : b.text.split("\n")));
       pages.push({ pageNo: p.pageNo, blocks, lines });
+      renderer.release(p.pageNo);
       done++;
       if (done % PAGE_PROGRESS_EVERY === 0 && done < layer.length) await flush();
     }
@@ -417,10 +464,12 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
     throw error;
   }
   await flush();
-  if (lowPages.size > 0) {
-    const low = [...lowPages];
+  if (lowPages.size > 0 || unreadHidden.size > 0) {
+    const stats: Partial<VersionStats> = {};
+    if (lowPages.size > 0) stats.lowConfidencePages = [...lowPages];
+    if (unreadHidden.size > 0) stats.unreadHiddenPages = [...unreadHidden];
     await db(async (tx) => {
-      if (!(await guarded(tx, job.versionId, { stats: { lowConfidencePages: low } }))) throw new GoneError();
+      if (!(await guarded(tx, job.versionId, { stats }))) throw new GoneError();
     });
   }
 

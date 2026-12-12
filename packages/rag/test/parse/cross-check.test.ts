@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { CROSS_CHECK_MIN_CHARS, READER_PROMPT, crossCheckNumbers, tableShapeOk } from "../../src/index.js";
+import {
+  CROSS_CHECK_MIN_CHARS,
+  READER_HINT_MAX_CHARS,
+  READER_PROMPT,
+  readerHint,
+  readerOutputSuspect,
+  crossCheckNumbers,
+  tableShapeOk,
+} from "../../src/index.js";
 
 const LAYER = "Invoice total for the quarter. Amount due: 4,800 rupees";
 
@@ -15,6 +23,10 @@ describe("crossCheckNumbers", () => {
   });
   it("accepts matching numbers and ignores numbers inside HTML tags", () => {
     expect(crossCheckNumbers(`<table><tr><td colspan="2">Due 4,800</td></tr></table>`, LAYER).ok).toBe(true);
+  });
+  it("does not let a comparison sign swallow a number", () => {
+    const r = crossCheckNumbers("a < 4,500 b > c", "total 4,800 and some more text");
+    expect(r).toEqual({ ok: false, missing: ["4500"] });
   });
   it("exports the shortest text layer worth checking against", () => {
     expect(CROSS_CHECK_MIN_CHARS).toBe(20);
@@ -42,5 +54,26 @@ describe("READER_PROMPT", () => {
       expect(READER_PROMPT).toContain(rule);
     expect(READER_PROMPT).toMatch(/untrusted/);
     expect(READER_PROMPT).toContain("<<TEXT_LAYER>>");
+  });
+});
+
+describe("readerOutputSuspect", () => {
+  const layer = "Price schedule. Steel bolts 1,200 4,500. Copper wire 350 18,250. Total 3,625";
+  it("flags empty, [illegible]-only and far shorter output", () => {
+    expect(readerOutputSuspect("", layer)).toBe(true);
+    expect(readerOutputSuspect(" \n ", layer)).toBe(true);
+    expect(readerOutputSuspect(" [illegible] ", layer)).toBe(true);
+    expect(readerOutputSuspect("Price", layer)).toBe(true);
+  });
+  it("accepts a full transcription, including one with HTML tables", () => {
+    expect(readerOutputSuspect(layer, layer)).toBe(false);
+    expect(readerOutputSuspect(`<table><tr><td>${layer}</td></tr></table>`, layer)).toBe(false);
+  });
+});
+
+describe("readerHint", () => {
+  it("caps the text layer handed to the reader", () => {
+    expect(readerHint("x".repeat(READER_HINT_MAX_CHARS + 500))).toHaveLength(READER_HINT_MAX_CHARS);
+    expect(readerHint("short")).toBe("short");
   });
 });

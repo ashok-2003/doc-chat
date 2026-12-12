@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readPdfTextLayer, renderPagePng, routePages } from "../../src/index.js";
+import { openPageRenderer, readPdfTextLayer, renderPagePng, routePages } from "../../src/index.js";
 import { fx } from "./fx.js";
 
 const throwingLoader = async (): Promise<never> => {
@@ -71,5 +71,30 @@ describe("renderPagePng", () => {
     const png = await renderPagePng(fx("hard.pdf"), 4);
     expect([...png.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47]);
     expect(png.length).toBeGreaterThan(1000);
+  });
+});
+
+describe("openPageRenderer", () => {
+  it("renders a page once and hands the same PNG back until it is released", async () => {
+    const r = await openPageRenderer(fx("hard.pdf"));
+    try {
+      const a = await r.png(4);
+      expect(await r.png(4)).toBe(a);
+      r.release(4);
+      expect(await r.png(4)).not.toBe(a);
+    } finally {
+      await r.close();
+    }
+  });
+
+  it("shrinks the scale until the PNG fits the byte limit", async () => {
+    const big = await renderPagePng(fx("hard.pdf"), 4);
+    const limit = Math.floor(big.length / 2);
+    const r = await openPageRenderer(fx("hard.pdf"), { maxBytes: limit });
+    try {
+      expect((await r.png(4)).length).toBeLessThanOrEqual(limit);
+    } finally {
+      await r.close();
+    }
   });
 });

@@ -27,8 +27,6 @@ const versionPageNos = (userId: string, versionId: string) =>
     return rows;
   });
 
-const HARD_PAGES = [2, 3, 4, 5].filter((n) => n !== 5); // image-only, garbled, table; the two-column page below
-
 describe("hard pages", () => {
   it("reads only hard pages with the AI reader and caches them", async () => {
     const u = await newUser(env);
@@ -55,7 +53,6 @@ describe("hard pages", () => {
     const row = await version(env, u, second.versionId);
     expect(row?.stats.pagesAiRead).toBe(0);
     expect(row?.stats.pagesReused).toBe(5);
-    expect(HARD_PAGES).toHaveLength(3);
   });
 
   it("hashes a page without text by its rendered image, so the same scan in another file is a cache hit", async () => {
@@ -155,6 +152,61 @@ describe("hard pages", () => {
     });
     expect(await ingestVersion(deps, v)).toBe("paused");
     expect((await version(env, u, v.versionId))?.status).toBe("waiting_budget");
+    // the reservation failed before any AI page was taken, so the user's page count is untouched
+    expect(vi.mocked(deps.spend.takeAiPages)).not.toHaveBeenCalled();
+  });
+
+  it("releases the reservation when the AI page quota is refused after it", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "hard.pdf", bytes: await readFixture("hard.pdf") });
+    const { deps } = makeDeps(env, { spend: { takeAiPages: vi.fn(async () => 0) } });
+    expect(await ingestVersion(deps, v)).toBe("paused");
+    const [reserve] = vi.mocked(deps.spend.reserve).mock.calls;
+    const [settle] = vi.mocked(deps.spend.settle).mock.calls;
+    expect(settle).toEqual(["reading", reserve![1], 0]);
+  });
+
+  it("does not share a cached read between a scan with a short hidden OCR layer and the same image without one", async () => {
+    const plain = await readFixture("scan-plain.pdf");
+    const ocr = await readFixture("scan-hidden-ocr.pdf");
+    for (const [first, second] of [
+      [plain, ocr],
+      [ocr, plain],
+    ] as const) {
+      const u = await newUser(env);
+      const a = await upload(env, u, { name: "a.pdf", bytes: first });
+      const b = await upload(env, u, { name: "b.pdf", bytes: second });
+      const { deps, readerSpy } = makeDeps(env);
+      expect(await ingestVersion(deps, a)).toBe("done");
+      expect(await ingestVersion(deps, b)).toBe("done");
+      expect(readerSpy.pages).toEqual([1, 1]); // the second file was read, not served from the first one's cache
+      const hashes = [...(await versionPageNos(u, a.versionId)), ...(await versionPageNos(u, b.versionId))];
+      expect(new Set(hashes.map((h) => h.page_hash)).size).toBe(2);
+    }
+  });
+
+  it.each([
+    ["is empty", "  \n "],
+    ["is only [illegible]", " [illegible] "],
+    ["is far shorter than the text layer", "Price"],
+  ])("falls back to the text layer, low, when the reader output %s", async (_name, output) => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "hard.pdf", bytes: await readFixture("hard.pdf") });
+    const { deps } = makeDeps(env, {
+      readPage: async ({ pageNo, textLayer }) => (pageNo === 4 ? output : textLayer || "A scan."),
+    });
+    expect(await ingestVersion(deps, v)).toBe("done");
+    expect((await version(env, u, v.versionId))?.stats.lowConfidencePages).toEqual([4]);
+    expect((await chunkTexts(u)).join("\n")).toContain("Steel bolts");
+  });
+
+  it("records hidden-text pages that could not be read", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "hidden.pdf", bytes: await readFixture("hidden.pdf") });
+    const takeAiPages = vi.fn(async () => 1).mockResolvedValueOnce(0);
+    const { deps } = makeDeps(env, { spend: { takeAiPages } });
+    expect(await ingestVersion(deps, v)).toBe("done");
+    expect((await version(env, u, v.versionId))?.stats.unreadHiddenPages).toEqual([1]);
   });
 
   it("settles the reading pool after every page read", async () => {
