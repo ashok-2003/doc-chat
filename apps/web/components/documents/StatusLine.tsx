@@ -1,4 +1,5 @@
 import type { DocumentDto, VersionStatus } from "@doc-chat/shared";
+import { NewVersionPrompt } from "./NewVersionPrompt";
 
 const DOT: Record<VersionStatus, string> = {
   queued: "bg-status-neutral",
@@ -26,43 +27,48 @@ function N({ children }: { children: React.ReactNode }) {
   return <span className="num">{children}</span>;
 }
 
-/** A status dot, always with its word, plus the detail for that status. Colour never carries the meaning alone. */
-export function StatusLine({ d }: { d: DocumentDto }) {
+/** A status dot, always with its word, plus the detail for that status (a new version waiting for an answer asks for it here). Colour never carries the meaning alone. */
+export function StatusLine({ d, nextVersionNo }: { d: DocumentDto; nextVersionNo?: number }) {
   const v = d.latest;
   const { pagesDone, pagesTotal, pagesAiRead, pagesReused, partial } = v.stats;
   return (
     <div data-testid="status-line" className="text-xs text-ink-muted">
       <p className="flex flex-wrap items-center gap-x-2">
         <span className="num">v{v.versionNo}</span>
-        <span className="inline-flex items-center gap-1.5 text-ink">
-          <span data-dot className={`size-2 shrink-0 rounded-full ${DOT[v.status]}`} aria-hidden />
-          <span>
-            {WORD[v.status]}
-            {v.status === "reading" && pagesTotal !== undefined && (
-              <>
-                {" "}
-                <N>
-                  {pagesDone ?? 0} / {pagesTotal}
-                </N>{" "}
-                pages
-                {pagesAiRead ? (
-                  <>
-                    {" "}
-                    · <N>{pagesAiRead}</N> sent to AI reader
-                  </>
-                ) : null}
-              </>
-            )}
-            {v.status === "waiting_budget" && partial && (
-              <>
-                : <N>{partial.searchablePages}</N> of <N>{partial.totalPages}</N> pages searchable
-              </>
-            )}
+        {v.status === "needs_decision" ? (
+          <span className="sr-only">{WORD[v.status]}</span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 text-ink">
+            <span data-dot className={`size-2 shrink-0 rounded-full ${DOT[v.status]}`} aria-hidden />
+            <span>
+              {WORD[v.status]}
+              {v.status === "reading" && pagesTotal !== undefined && (
+                <>
+                  {" "}
+                  <N>
+                    {pagesDone ?? 0} / {pagesTotal}
+                  </N>{" "}
+                  pages
+                  {pagesAiRead ? (
+                    <>
+                      {" "}
+                      · <N>{pagesAiRead}</N> sent to AI reader
+                    </>
+                  ) : null}
+                </>
+              )}
+              {v.status === "waiting_budget" && partial && (
+                <>
+                  : <N>{partial.searchablePages}</N> of <N>{partial.totalPages}</N> pages searchable
+                </>
+              )}
+            </span>
           </span>
-        </span>
+        )}
         {v.status === "ready" && v.pages !== null && <span className="num">{v.pages} pp</span>}
       </p>
-      {v.status === "ready" && v.versionNo > 1 && pagesReused ? (
+      {v.status === "needs_decision" && <NewVersionPrompt d={d} nextVersionNo={nextVersionNo} />}
+      {v.status === "ready" && v.versionNo > 1 && pagesReused !== undefined ? (
         <p className="mt-1">
           Reused <N>{pagesReused}</N> of <N>{pagesTotal ?? v.pages ?? pagesReused}</N> pages from v{v.versionNo - 1}
         </p>

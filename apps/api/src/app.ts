@@ -8,7 +8,7 @@ import { requireUser as createRequireUser } from "./identity.js";
 import { chain, createLimits, onlyWhen } from "./limits/middleware.js";
 import { originCheck } from "./origin-check.js";
 import { ASK_PATH, chatRouter } from "./routes/chat.js";
-import { documentsRouter } from "./routes/documents.js";
+import { documentsRouter, versionsRouter } from "./routes/documents.js";
 import { healthRouter } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { sourceRouter } from "./routes/source.js";
@@ -42,6 +42,7 @@ export function createApp(deps: AppDeps, log = pino({ level: process.env.LOG_LEV
   app.use("/api/conversations", chatRouter(deps, chain(requireUser, onlyWhen(isAsk, limits.ask)), log));
   app.use("/api/sources", sourceRouter(deps, requireUser));
   // Documents put requireUser on each exact route, so an unknown subpath under /api/documents mints no user.
+  app.use("/api/versions", versionsRouter(deps, requireUser, log));
   app.use("/api/documents", documentsRouter(deps, chain(requireUser, onlyWhen(isUpload, limits.upload)), log));
 
   app.use((_req, res) => {

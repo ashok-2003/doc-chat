@@ -1,9 +1,10 @@
 "use client";
 
-import { LIMITS } from "@doc-chat/shared";
+import { LIMITS, checkFileClientSide } from "@doc-chat/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import type { DocumentDto } from "@doc-chat/shared";
 import { toast } from "sonner";
-import { deleteDocument } from "@/lib/api";
+import { deleteDocument, uploadVersion } from "@/lib/api";
 import { loadFailureMessage, retryMessage } from "@/lib/errors";
 import { DOCUMENTS_KEY, useDocuments } from "@/lib/use-documents";
 import { DocumentCard } from "./DocumentCard";
@@ -22,6 +23,18 @@ export function DocumentsPane() {
     },
     onError: (err) => toast.error(retryMessage(err)),
   });
+
+  const addVersion = useMutation({
+    mutationFn: ({ id, file }: { id: string; file: File }) => uploadVersion(id, file),
+    onSuccess: () => client.invalidateQueries({ queryKey: DOCUMENTS_KEY }),
+    onError: (err) => toast.error(retryMessage(err)),
+  });
+  /** A new version adds no document, so only the file type, size and storage are checked here. */
+  function onUploadVersion(id: string, file: File) {
+    const check = checkFileClientSide(file, { documents: 0, bytes: data?.usage.bytes ?? 0 });
+    if (!check.ok) toast.error(check.message);
+    else addVersion.mutate({ id, file });
+  }
 
   const usage = data?.usage ?? { documents: 0, bytes: 0 };
   const empty = data && data.documents.length === 0;
@@ -60,7 +73,13 @@ export function DocumentsPane() {
         {data && data.documents.length > 0 && (
           <ul className="flex flex-col gap-2">
             {data.documents.map((d) => (
-              <DocumentCard key={d.id} d={d} onDelete={(id) => remove.mutate(id)} />
+              <DocumentCard
+                key={d.id}
+                d={d}
+                onDelete={(id) => remove.mutate(id)}
+                onUploadVersion={onUploadVersion}
+                nextVersionNo={nextVersionNo(data.documents, d)}
+              />
             ))}
           </ul>
         )}
@@ -69,4 +88,11 @@ export function DocumentsPane() {
       <UsagePanel />
     </section>
   );
+}
+
+/** The version number "Replace" would give: one past the versions of the document this one resembles. */
+function nextVersionNo(documents: DocumentDto[], d: DocumentDto): number | undefined {
+  const target = d.latest.stats.similarTo?.documentId;
+  const found = documents.find((x) => x.id === target);
+  return found ? found.versionCount + 1 : undefined;
 }

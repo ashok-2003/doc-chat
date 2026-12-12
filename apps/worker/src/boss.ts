@@ -9,7 +9,7 @@ import { failVersion, ingestVersion, type IngestDeps } from "./ingest.js";
 import { purgeFiles } from "./purge.js";
 import { SWEEP_CRON, SWEEP_QUEUE, sweepStuckIngests } from "./sweeper.js";
 
-const IngestData = z.object({ userId: z.uuid(), versionId: z.uuid() });
+const IngestData = z.object({ userId: z.uuid(), versionId: z.uuid(), skipSimilarity: z.boolean().optional() });
 const PurgeData = z.object({ userId: z.string(), keys: z.array(z.string()) });
 
 export type WorkerLog = (event: string, fields: Record<string, string | number | undefined>) => void;

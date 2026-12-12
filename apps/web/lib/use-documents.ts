@@ -8,7 +8,10 @@ export const DOCUMENTS_KEY = ["documents"] as const;
 export const POLL_MS = 2_000;
 
 export function anyProcessing(documents: DocumentDto[] | undefined): boolean {
-  return !!documents?.some((d) => PROCESSING_STATUSES.includes(d.latest.status));
+  // A version waiting for the user's decision changes only when they answer, so it is not polled for.
+  return !!documents?.some(
+    (d) => PROCESSING_STATUSES.includes(d.latest.status) && d.latest.status !== "needs_decision",
+  );
 }
 
 /** Documents and usage; polls every 2 s while any latest version is still being processed. */

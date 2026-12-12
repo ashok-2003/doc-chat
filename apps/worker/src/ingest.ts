@@ -24,6 +24,7 @@ import {
   putChunkContents,
   putPageParses,
   setVersionState,
+  similarDocument,
   withUser,
   writeVersionChunks,
   writeVersionPages,
@@ -86,9 +87,13 @@ export type IngestDeps = {
   log?: (event: string, fields: Record<string, string | number | undefined>) => void;
 };
 
-export type IngestJob = { userId: string; versionId: string };
-/** "busy": another run of the same version is live; it finishes the work, so this job ends without touching anything. */
-export type IngestOutcome = "done" | "gone" | "failed" | "paused" | "busy";
+/** `skipSimilarity`: the user chose to keep this version as a document of its own, so it is not compared again. */
+export type IngestJob = { userId: string; versionId: string; skipSimilarity?: boolean };
+/**
+ * "busy": another run of the same version is live; it finishes the work, so this job ends without touching anything.
+ * "needs_decision": the version looks like a new version of another document; it waits for the user's answer.
+ */
+export type IngestOutcome = "done" | "gone" | "failed" | "paused" | "busy" | "needs_decision";
 
 const PAGE_PROGRESS_EVERY = 10;
 const CHUNK_WRITE_ATTEMPTS = 3;
@@ -111,7 +116,8 @@ type ChunkRow = {
 
 /** `pause`: the reading budget ran out mid-document; `searchablePages` of `totalPages` have text, the rest wait for `resumeAt`. */
 type Pause = { resumeAt: Date; searchablePages: number; totalPages: number };
-type Parsed = { blocks: Block[]; forceFlag: boolean; lowPages: Set<number>; pause?: Pause };
+type Similar = NonNullable<VersionStats["similarTo"]>;
+type Parsed = { blocks: Block[]; forceFlag: boolean; lowPages: Set<number>; pause?: Pause; similar?: Similar };
 
 /** Runs one ingest job. Retried jobs resume cheaply: everything already cached is skipped. */
 export async function ingestVersion(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
@@ -237,6 +243,15 @@ async function mayGoLivePartly(tx: UserTx, versionId: string): Promise<boolean> 
   return active === null || active === versionId;
 }
 
+/** Parks the version as needs_decision (nothing was read or embedded); false when it is gone or already over. */
+async function holdForDecision(deps: IngestDeps, job: IngestJob, similarTo: Similar): Promise<boolean> {
+  const held = await withUser(deps.pool, job.userId, (tx) =>
+    guarded(tx, job.versionId, { status: "needs_decision", stats: { similarTo, resumeAt: null } }),
+  );
+  if (held) deps.log?.("needs_decision", { versionId: job.versionId, match: Math.round(similarTo.match * 100) });
+  return held;
+}
+
 async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
   const { pool, userId, versionId } = { ...deps, ...job };
   const db = <T>(fn: (tx: UserTx) => Promise<T>): Promise<T> => withUser(pool, userId, fn);
@@ -248,13 +263,21 @@ async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
   if (!version) return "gone";
   if (version.status === "ready") return "done"; // a duplicate job: nothing left to do
   if (!PROCESSING_STATUSES.includes(version.status)) return "gone"; // failed or replaced: a stale job
+  if (version.status === "needs_decision") return "gone"; // waits for the user; the decision queues a new job
+  // A version uploaded as a document of its own (v1) is compared with the user's other documents on its first run, or a
+  // retry of it before any reading. A run resumed after the reading budget ran out, one the user decided as "separate",
+  // and a new version of a document are not compared.
+  const mayCompare = ["queued", "reading"].includes(version.status) && version.versionNo === 1 && !job.skipSimilarity;
+  // A recorded decision or an earlier pass of the check makes it final, whatever the job data says (sweeper, retries).
+  const compare = mayCompare && !version.stats.decision && !version.stats.similarityChecked;
 
   await move({ status: "reading", error: null, stats: { resumeAt: null } });
   const bytes = await deps.store.get(version.fileKey);
   const kind = sniffKind(bytes.subarray(0, SNIFF_BYTES), version.fileName);
   if (!kind) throw new ValidationError(ERROR_MESSAGES.unsupported_type);
 
-  const parsed = await parse(deps, job, kind, bytes);
+  const parsed = await parse(deps, job, kind, bytes, compare);
+  if (parsed.similar) return (await holdForDecision(deps, job, parsed.similar)) ? "needs_decision" : "gone";
   const { pause } = parsed;
   const chunks = toChunkRows(chunkBlocks(parsed.blocks), version.title, parsed);
   // A new version of a document that already answers never goes live half read: the old one keeps answering, and this
@@ -304,8 +327,9 @@ async function parse(
   job: IngestJob,
   kind: "pdf" | "docx" | "txt" | "md",
   bytes: Uint8Array,
+  compare: boolean,
 ): Promise<Parsed> {
-  if (kind === "pdf") return parsePdf(deps, job, bytes);
+  if (kind === "pdf") return parsePdf(deps, job, bytes, compare);
   if (kind === "docx") {
     const { blocks, flagged } = await docxToBlocks(bytes);
     return { blocks, forceFlag: flagged, lowPages: new Set() };
@@ -355,7 +379,7 @@ async function pageHash(renderer: PageRenderer, p: TextLayerPage, route: PageRou
 
 type PageParse = { markdown: string; confidence: "high" | "low"; source: "text_layer" | "ai" };
 
-async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Promise<Parsed> {
+async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array, compare: boolean): Promise<Parsed> {
   const info = await inspectPdf(bytes);
   if (info.encrypted) throw new ValidationError("This PDF is password-protected.");
   if (info.pages > LIMITS.file.maxPages)
@@ -365,7 +389,7 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array): Pr
   const routes = await routePages(bytes, layer);
   const renderer = await openPageRenderer(bytes); // one open of the PDF; each page is rendered at most once
   try {
-    return await parsePages(deps, job, layer, routes, renderer);
+    return await parsePages(deps, job, layer, routes, renderer, compare);
   } finally {
     await renderer.close();
   }
@@ -377,6 +401,7 @@ async function parsePages(
   layer: TextLayerPage[],
   routes: PageRoute[],
   renderer: PageRenderer,
+  compare: boolean,
 ): Promise<Parsed> {
   const db = <T>(fn: (tx: UserTx) => Promise<T>): Promise<T> => withUser(deps.pool, job.userId, fn);
   const hashes: string[] = [];
@@ -397,6 +422,15 @@ async function parsePages(
     if (!(await guarded(tx, job.versionId, { stats: { pagesTotal: layer.length, hiddenTextPages: hidden } })))
       throw new GoneError();
   });
+
+  // Before the reader or the embedder is called: a version that is mostly pages of another document waits for the user.
+  if (compare) {
+    const similar = await db((tx) => similarDocument(tx, job.versionId));
+    if (similar) return { blocks: [], forceFlag: false, lowPages: new Set(), similar };
+    await db(async (tx) => {
+      if (!(await guarded(tx, job.versionId, { stats: { similarityChecked: true } }))) throw new GoneError();
+    });
+  }
 
   const cached = await db((tx) => getPageParses(tx, hashes, PARSER_VERSION));
   const { onUsage, cost } = meter(deps, job);
