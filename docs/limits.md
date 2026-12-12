@@ -1,7 +1,7 @@
 # Known limits and risks
 
-Plain facts about what Doc Chat does not catch or promise. The README's "Limits and risks" section is taken from this
-file.
+Plain facts about what Doc Chat does not catch or promise. The README's "Privacy and deletion" and "Risks" sections
+summarise this file.
 
 ## Hidden text in uploaded files
 
@@ -44,7 +44,7 @@ again. Answers come from Flash-Lite instead of Flash, so they can be less thorou
 
 ## Other things to know
 
-- Uploaded text goes to Voyage (embeddings, reranking) and Google (Gemini, reading and answering). Opt out of Voyage's data
-  retention as described in `docs/deploy.md`, section 1b.
+- Uploaded text goes to Google (Gemini: embeddings, reading hard pages, answering); questions and candidate passages go
+  to Voyage for reranking. Opt out of Voyage's data retention as described in `docs/deploy.md`, section 1b.
 - Answers can still be wrong or incomplete even when every claim is checked: the check proves a quote exists, not that it
   answers the question.

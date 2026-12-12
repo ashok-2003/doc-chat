@@ -1,12 +1,15 @@
 # Doc Chat: design
 
+> Written before the Render deploy and before submission. Where this differs from the README (Railway → Render, the
+> free Gemini tier), the README and `docs/deploy.md` are current.
+
 Status: draft for approval · 2026-12-11 · Owner: Ashok Kumar
 
 Decisions are tagged **(Ashok)** when he made them in the design conversation and **(call)** when they are the designer's call that he can override.
 
 ## 1. Intent
 
-A web app where anyone can upload their own documents (contracts, policies, manuals, reports), in English or Hindi, and ask questions in plain language, getting answers they can trust and check. It starts from the "Chat With Your Documents" take-home brief, but it is Ashok's personal project, **not a submission for that take-home and not bound to its deadline** **(Ashok)**: a production-grade RAG system he can demo, explain and defend in interviews. The goal is that every technique an interviewer asks about (hybrid retrieval, reranking, incremental re-indexing, caching, abstention, prompt-injection defence, tenant isolation) exists in the code **and is proven** with numbers from an evaluation set.
+A web app where anyone can upload their own documents (contracts, policies, manuals, reports), in English or Hindi, and ask questions in plain language, getting answers they can trust and check. It starts from the "Chat With Your Documents" take-home brief, and Ashok built it as a production-grade RAG system he can demo, explain and defend in interviews. The goal is that every technique an interviewer asks about (hybrid retrieval, reranking, incremental re-indexing, caching, abstention, prompt-injection defence, tenant isolation) exists in the code **and is proven** with numbers from an evaluation set.
 
 The six user statements from the brief are the product requirements:
 
@@ -52,7 +55,7 @@ The six user statements from the brief are the product requirements:
 - **Time:** about 48 hours of build, a self-set target, using parallel subagents **(Ashok)**. **Build order (call):** one thin vertical slice working end to end first (text PDF/DOCX → chunks → hybrid search → verified, cited answer → isolation test → delete and version switch), then layer on scanned/table pages, incremental re-indexing, caches, streaming by claim, evals, deploy.
 - **Accounts:** Ashok has a paid-tier Gemini key, a Voyage key, a Langfuse project, Railway and Cloudflare R2 **(Ashok)**; he enters secrets himself.
 - **Secrets** never in the repo; `.env.example` only.
-- **Commits** authored with Ashok's personal git identity; nothing in the repo mentions his current employer.
+- **Commits** authored with Ashok's personal git identity.
 
 ## 4. Approaches considered
 
@@ -89,7 +92,7 @@ Worker (separate process, low privilege, time/memory limits)
 Langfuse: a trace per upload and per question, one span per stage, with cost.
 ```
 
-**Repo** **(call)**: pnpm workspaces + Turborepo (as in Veeper).
+**Repo** **(call)**: pnpm workspaces + Turborepo (as in an earlier project of Ashok's).
 
 ```
 apps/web       Next.js 16, Tailwind 4, shadcn/ui
@@ -103,14 +106,14 @@ evals/           golden set, runner, ablation report
 ```
 
 - **Queue: pg-boss** **(call)** so the job is enqueued **in the same transaction** that creates the version row: no lost or orphaned jobs. Redis holds only rate-limit counters and caches.
-- **ORM: Drizzle** **(call)**: native `halfvec`, RLS policy definitions in schema, and Ashok used it in Snip. Hybrid search is one hand-written SQL statement.
+- **ORM: Drizzle** **(call)**: native `halfvec`, RLS policy definitions in schema, and Ashok has used it before. Hybrid search is one hand-written SQL statement.
 - **Models (call, pinned in config):** Gemini Flash (paid tier, never free tier, which trains on content) for hard pages and answers; Gemini Flash-Lite for query rewrite and the sufficiency judge; **Gemini Embedding 2 at 1536 dims** for embeddings, chosen because Hindi must work (best verified multilingual score, 8K input; it has no `task_type`, so query and document prefixes go in the text, and it silently truncates past 8,192 tokens, so chunks stay far below that); Voyage `rerank-3-lite` for reranking (multilingual; Hindi quality checked in the eval). Behind `packages/ai` ports so providers can be swapped.
 
 ## 6. Identity and privacy
 
 - **Demo user per browser** **(Ashok)**: on the first API call the server creates a `users` row and sets an `httpOnly`, `Secure`, `SameSite=Lax`, signed cookie with its id. No login screen. Data persists (no auto-expiry) **(Ashok)**. Clearing cookies starts a fresh, empty space; the old one is orphaned (README risk; login fixes it).
 - **Login later:** sign-up attaches an email to the existing `users` row, so the knowledge base carries over; RLS policies don't change.
-- **Isolation (Veeper pattern):** every table has `user_id`; RLS **ENABLED and FORCED** on all of them with one policy `user_id = current_setting('app.user_id')::uuid`; the app connects as a non-owner, least-privilege role; the user id is set with `SET LOCAL` **inside every transaction** (never session-level on a pooled connection). The worker uses the same role and sets the job's user id per transaction.
+- **Isolation:** every table has `user_id`; RLS **ENABLED and FORCED** on all of them with one policy `user_id = current_setting('app.user_id')::uuid`; the app connects as a non-owner, least-privilege role; the user id is set with `SET LOCAL` **inside every transaction** (never session-level on a pooled connection). The worker uses the same role and sets the job's user id per transaction.
 - **Isolation test:** for every table, user B cannot read, update, delete or insert rows of user A, and the test fails if a table has no fixture. Runs in CI against real Postgres.
 - **No cross-user sharing of anything derived:** parse cache, chunk/embedding cache and query caches are keyed by user. A shared cache would let user B detect that user A uploaded the same file.
 
@@ -178,8 +181,8 @@ users_corpus      user_id, rev        (bumped on any upload/switch/delete; part 
 1. **Rewrite** follow-ups into a standalone question (Flash-Lite), keeping clause numbers and IDs verbatim; skipped on a conversation's first turn.
 2. **Exact IDs** pulled from the question with patterns (clause numbers, invoice IDs, amounts including ₹, lakh/crore and 1,00,000 grouping, dates; Devanagari digits normalized).
 3. **One SQL statement, one snapshot, RLS applied:** vector top 50 (cosine on `halfvec`) + keyword top 50 (`tsvector`: the question is turned into both an `english` and a `simple` OR-query, so English, Hindi and romanized Hindi terms all match their chunks' configuration; `ts_rank_cd`) + exact-ID matches, fused with **RRF (k = 60)**, top ~40. Optional filter: the "Ask about" document selection. Built-in `tsvector` first; move to a BM25 extension only if the eval shows keyword misses (a shared BM25 index would also let other users' documents shift scores through corpus statistics).
-4. **Rerank** top 40 with Voyage `rerank-3-lite` → top 8; on timeout or error fall back to RRF order (ProdClaw pattern).
-5. **MMR de-duplication** of near-identical chunks (ported from ProdClaw).
+4. **Rerank** top 40 with Voyage `rerank-3-lite` → top 8; on timeout or error fall back to RRF order.
+5. **MMR de-duplication** of near-identical chunks (ported from an earlier project).
 6. **Small-to-big:** the generator receives the whole parent section or whole table around each hit, within a token cap.
 7. **Gates** (§11).
 
@@ -221,7 +224,7 @@ Every limit answers HTTP 429 with `Retry-After` and a clear message; the UI show
 
 Layout A **(Ashok)**: left documents pane, middle chat, right source panel that opens on a citation and closes back to two panes. States as approved in the mockup: processing progress with AI-read page count; ready card showing reuse ("reused 141 of 142 pages from v1"); new-version prompt; failed with a reason; delete confirmation; usage against limits; claim-by-claim answer; partial; "Not in your documents"; "Based on v1, since replaced" + Ask again; deleted-source answer; flagged-source warning; "Ask about: All documents ▾" filter; multiple chats.
 
-**Visual style (Ashok: take inspiration from Veeper):** Veeper's DESIGN.md tokens: warm canvas `#fffdf9`, surface `#f5f4f0`, hairlines `#e6e3dc`, ink `#1a1a1a`; action blue `#2563eb` as the only interactive colour; **people violet `#6a4bbd` for everything the AI produced** (answers, AI-read badges); status red/amber/green only for states, always dot plus word; EB Garamond page titles, Figtree body, IBM Plex Mono for page numbers, counts and limits; shadcn/ui, lucide icons, sonner toasts; honest loading, empty and error states; works at 360 px. Empty state on first visit explains the app in two lines and offers "Upload a document". Product name lives in one constant.
+**Visual style (Ashok):** design tokens: warm canvas `#fffdf9`, surface `#f5f4f0`, hairlines `#e6e3dc`, ink `#1a1a1a`; action blue `#2563eb` as the only interactive colour; **people violet `#6a4bbd` for everything the AI produced** (answers, AI-read badges); status red/amber/green only for states, always dot plus word; EB Garamond page titles, Figtree body, IBM Plex Mono for page numbers, counts and limits; shadcn/ui, lucide icons, sonner toasts; honest loading, empty and error states; works at 360 px. Empty state on first visit explains the app in two lines and offers "Upload a document". Product name lives in one constant.
 
 ## 14. Observability and evaluation
 

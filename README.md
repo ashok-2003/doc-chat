@@ -17,6 +17,24 @@ visit can wait about a minute while it wakes up.** It also runs on Google's free
 see [Trade-offs made for the free deploy](#trade-offs-made-for-the-free-deploy) and
 [Evaluation](#evaluation) for what that means.
 
+![Doc Chat: documents, a cited answer, and the source page with the quote highlighted](docs/design/screens/1440-workspace.png)
+
+_A local run with the fake AI provider: the answer's `[1]` opens the source page with the quoted sentence highlighted._
+
+## Where to look
+
+| Requirement                   | Code                                                                                                               | Proof                                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| Cited answers, checked        | `packages/rag/src/answer/verify.ts`, `apps/api/src/chat/ask.ts`                                                    | `packages/rag/test/answer/`, `apps/api/test/`                      |
+| Each user's documents private | `packages/db/migrations/0001_rls.sql`, `packages/db/src/with-user.ts`, `packages/db/src/bootstrap-roles.ts`        | `packages/db/test/isolation.test.ts` checks every table            |
+| Document versions             | `packages/db/src/repo/activate.ts`, `apps/worker/src/ingest.ts`                                                    | `apps/worker/test/new-version.test.ts`                             |
+| Table-heavy and scanned PDFs  | `packages/rag/src/parse/`, `packages/rag/src/chunk/chunker.ts`                                                     | `packages/rag/test/parse/`, the eval's table and scan items        |
+| Document text is untrusted    | `packages/rag/src/answer/prompt.ts`, `packages/rag/src/answer/missing.ts`, `packages/rag/src/parse/docx-hidden.ts` | the eval's 10 injection items; `docs/limits.md` lists what remains |
+| Real deletion                 | `packages/db/src/repo/delete.ts`, `packages/db/src/repo/corpus.ts`, `apps/worker/src/purge.ts`                     | `packages/db/test/delete.test.ts` (zero rows left in every table)  |
+
+The rest (budget pauses, free-tier quota handling, boot-time role setup) is hardening for running a public demo on $0.
+Skip it on a first read.
+
 ## Run it
 
 Needs Docker, and a `.env` copied from `.env.example`.
@@ -40,14 +58,14 @@ GEMINI_TIER=free        # only if the key is on Google's free tier; the default 
 
 Other commands:
 
-| Command                                                                         | What it does                                                        |
-| ------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `pnpm install`                                                                  | Install dependencies (Node >= 24, pnpm 12)                          |
-| `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm test`                        | Turbo tasks across all packages                                     |
-| `pnpm format:check`                                                             | Prettier check                                                      |
-| `pnpm services:up` / `pnpm services:down`                                       | Only Postgres (55442), Redis (56379), MinIO (59100), on `127.0.0.1` |
-| `scripts/dev.sh`                                                                | Run api, worker and web on the host with file watching              |
-| `pnpm --filter @doc-chat/e2e exec playwright install chromium`, then `pnpm e2e` | Playwright end-to-end test against the compose stack                |
+| Command                                                                         | What it does                                                            |
+| ------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `pnpm install`                                                                  | Install dependencies (Node >= 24, pnpm 12)                              |
+| `pnpm build`, `pnpm typecheck`, `pnpm lint`, `pnpm test`                        | Turbo tasks across all packages; the tests need Docker (testcontainers) |
+| `pnpm format:check`                                                             | Prettier check                                                          |
+| `pnpm services:up` / `pnpm services:down`                                       | Only Postgres (55442), Redis (56379), MinIO (59100), on `127.0.0.1`     |
+| `scripts/dev.sh`                                                                | Run api, worker and web on the host with file watching                  |
+| `pnpm --filter @doc-chat/e2e exec playwright install chromium`, then `pnpm e2e` | Playwright end-to-end test against the compose stack                    |
 
 About 850 automated tests (vitest across packages, Postgres in testcontainers) plus the Playwright e2e test. Run
 `pnpm test` for the exact count.
@@ -63,10 +81,9 @@ flowchart TD
     A -->|enqueue job in the same<br/>transaction as the version row| PG
     PG --> W[Worker: parse, clean, chunk,<br/>embed, write, switch version]
     W --> S
-    W --> G[Gemini: hard pages]
-    W --> V[Voyage: embeddings, rerank]
+    W --> G[Gemini: embeddings,<br/>hard-page reading, answers]
     A --> G
-    A --> V
+    A --> V[Voyage: rerank only]
     A -.-> L[Langfuse traces, optional]
 ```
 
@@ -79,15 +96,17 @@ Ingestion, in the worker only:
 4. Drop hidden text, remove repeated headers and footers, merge tables that continue across pages.
 5. Chunk by heading, with each table as its own chunk and long tables split by rows with the header repeated. Prefix every
    chunk with document title, heading path and table caption (deterministic, no LLM).
-6. Embed only chunks not already embedded, then write the new version and switch to it in one transaction.
+6. Embed only chunks not already embedded and write them. Then switch the document to the new version in one short
+   transaction, so the old version keeps answering until that moment.
 
 Answering:
 
 1. Rewrite follow-up questions into standalone ones.
 2. One SQL statement: vector top 50, keyword top 50 and exact-ID matches (clause numbers, amounts, dates), fused with
    reciprocal rank fusion (k = 60), under row-level security.
-3. Rerank with Voyage `rerank-3-lite`, remove near-duplicates, expand each hit to its whole section or table.
-4. Three gates: a rerank score gate, a sufficiency judge for the middle band, and quote verification (each quote must
+3. Rerank with Voyage `rerank-3-lite`, remove near-duplicates, and widen each hit with up to 3 neighbouring chunks under
+   the same heading (at most 1,500 tokens each). A table chunk carries its header row.
+4. Three gates: a rerank score gate (initial thresholds until the calibration run, see Evaluation), a sufficiency judge for the middle band, and quote verification (each quote must
    appear in its chunk, and each number or ID in a claim must appear in a verified quote). Failed claims are dropped.
 5. Stream verified claims over SSE. Text is rendered as plain text only: no model-supplied links, images or HTML.
 
@@ -119,7 +138,7 @@ exact per-user scan over about 3k to 12k chunks takes tens of milliseconds and c
 
 ### Trade-offs made for the free deploy
 
-The live site is a demo on a $0 budget. These were deliberate choices, not oversights.
+The live site runs on a $0 budget. Each point below is a cost of that choice.
 
 - **Free hosting.** Render free web service: 512 MB RAM, 0.1 CPU, sleeps after 15 minutes without traffic (the first
   visit then waits about a minute), and may restart at any time.
@@ -220,6 +239,9 @@ Version 2 of a 300-page contract inserts one page and edits clause 14.2:
 - About 1,190 of about 1,200 chunk embeddings are reused, and about 10 are embedded.
 - Page numbers after page 40 are updated without re-embedding.
 
+The integration test `apps/worker/test/new-version.test.ts` runs this case: 299 of 300 pages reused, page numbers
+shifted, and only the changed chunks embedded.
+
 This works because pages are keyed by a hash of their normalized text and chunks by a hash of prefix plus content, both
 per user. A failed job retries cheaply, since everything already cached is skipped, and the old version keeps answering
 until the new one is complete and switched in one transaction.
@@ -233,8 +255,10 @@ until the new one is complete and switched in one transaction.
 | Business rules     | 10 documents and 100 MB per user; 25 MB and 300 pages per file                                                                                                                          |
 | AI spend           | 300 AI-read pages per user per day; per-user daily chat token budget; global $5/day, split into a $4 reading pool and a $1 chat pool                                                    |
 
-Every limit answers HTTP 429 with `Retry-After` and a plain message. The $5/day budget is fixed in code
-(`packages/shared/src/limits.ts`) and enforced by a spend guard that writes an `ai_usage` row for every AI call. If the
+Every rate limit answers HTTP 429 with `Retry-After` and a plain message; the per-user quotas answer 422 and an
+oversized file 413. The $5/day budget is fixed in code
+(`packages/shared/src/limits.ts`) and enforced before every AI call by a spend guard (Redis counters, reserve then
+settle); every call is also recorded as an `ai_usage` row. If the
 reading pool runs out mid-document, the job pauses and resumes at the reset, the card says how many pages are
 searchable, and a "Not in your documents" answer says which documents are only partly searchable. If the chat pool runs
 out, chat says today's demo budget is used up.
@@ -259,7 +283,8 @@ tiers re-reads pages instead of mixing them.
   follow-up job deletes the files from object storage. Document text, quotes, questions and answers never go to Redis,
   logs, Langfuse spans or queue payloads. Gone from the app and search immediately; database backups keep deleted data
   until their window expires (the live free database has none).
-- **Third parties.** Uploaded text goes to Voyage (embeddings, reranking) and Google (Gemini: reading and answering).
+- **Third parties.** Uploaded text goes to Google (Gemini: embeddings, reading hard pages, answering). Questions and the
+  candidate passages go to Voyage for reranking.
 - **On the free tier, Google may use submitted content to improve its products.** The UI shows a notice next to the upload
   area. Don't upload private documents to the live demo.
 - **The Voyage opt-out is not done.** Voyage may retain inputs by default; the zero-retention opt-out needs a payment
@@ -311,7 +336,7 @@ From the free deploy:
   document list (database and Redis connected).
 - **The 512 MB / 0.1 CPU service may run out of memory** on a large PDF; the memory knobs are untested at that size.
 - **The database disappears around 2027-01-11** with no backups.
-- **A shared daily AI quota.** One heavy day, mine or a reviewer's, pauses ingests and questions for everyone until 08:00 UTC.
+- **A shared daily AI quota.** One heavy day of use pauses ingests and questions for everyone until 08:00 UTC.
 - **Deploy hiccups already hit:** the Blueprint form did not keep the typed secret values, so the first two boots stopped
   with "Invalid or missing environment variables" (the check names variables, never values); and Render makes its admin
   the explicit owner of schema `public`, so migrations got "permission denied for schema public". Fixed by handing the

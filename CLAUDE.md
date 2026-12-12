@@ -35,5 +35,5 @@ TypeScript RAG web app: upload documents, ask questions, get answers with verifi
   colour; violet `#6a4bbd` marks AI output; red/amber/green only as a dot plus a word; EB Garamond titles, Figtree body,
   IBM Plex Mono numbers; works at 360 px; product name only via `APP_NAME`.
 - Secrets only from env; `.env.example` lists every variable. Commits end with
-  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. No file mentions any current employer.
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - When a reviewer catches the AI being wrong, add one dated line to `docs/build-log.md`.

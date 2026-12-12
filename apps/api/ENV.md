@@ -1,7 +1,6 @@
 # API environment variables
 
-`.env.example` could not be read in the build environment, so every variable the API reads is listed here. Keep
-`.env.example` in step with this list. Placeholder values are local-development dummies (see `docker-compose.yml`).
+Every variable the API reads. Keep `.env.example` in step with this list. Placeholder values are local-development dummies (see `docker-compose.yml`).
 
 | Variable                | Required                     | Description                                                                                                                                                                                                                                                                                                                              | Placeholder                                                 |
 | ----------------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |

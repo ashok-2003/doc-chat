@@ -23,7 +23,7 @@ nowhere else, never into git.
   and sets their passwords to `HMAC-SHA256(ROLE_PASSWORD_SEED, role)`. Render generates `ROLE_PASSWORD_SEED` and
   `COOKIE_SECRET`. The process refuses to serve if the runtime role is a superuser, has BYPASSRLS, is a member of any
   role, or owns anything in `public`. If Render's admin user may not create roles, the first boot fails with "CREATE ROLE was
-  refused..." in the logs: tell Claude (there is deliberately no silent single-role fallback).
+  refused..." in the logs: give the admin role CREATEROLE or create the two roles by hand (there is deliberately no silent single-role fallback).
 - **Docker build.** Render builds the Dockerfile without a target, so its final stage is an alias for `DEPLOY_TARGET`,
   whose default is `render`; `render.yaml` also sets it, and Render passes service variables as build arguments
   ([Docker on Render](https://render.com/docs/docker)). Compose names its own targets and is unaffected.
@@ -45,7 +45,7 @@ nowhere else, never into git.
    applied to the bucket `doc-chat-files` only ([tokens](https://developers.cloudflare.com/r2/api/tokens/)). Copy the
    **Access Key ID** and **Secret Access Key** (shown once) straight into Render (section 2). The S3 endpoint is
    `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`.
-3. **CORS (after the first deploy, Claude with Wrangler).** The browser opens source PDFs straight from R2 with a signed
+3. **CORS (after the first deploy, with Wrangler).** The browser opens source PDFs straight from R2 with a signed
    link (range requests), so the app's origin needs GET and HEAD:
    `npx wrangler r2 bucket cors set doc-chat-files --file cors.json` with
 
@@ -77,7 +77,7 @@ processed and discarded, and are not used for training
 Voyage still keeps limited operational records (organization id, timestamps, model, usage, status, errors), never the
 request inputs or outputs. Anything sent before the opt-out date can be deleted on request.
 
-## 2. Create the Blueprint (Ashok signs in; Claude may click through)
+## 2. Create the Blueprint
 
 1. Render dashboard, **New**, **Blueprint**. Connect the GitHub repo `ashok-2003/doc-chat` (grant Render access to that
    repo only) and pick the branch to deploy. Render reads `render.yaml` and lists `doc-chat`, `doc-chat-kv` and
@@ -87,7 +87,7 @@ request inputs or outputs. Anything sent before the opt-out date can be deleted 
    `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`.
 3. Apply. The first deploy builds the image (several minutes), then boots: roles, migrations, then `/api/health` answers.
    In the service's Logs: "database roles ready", "migrations applied", then "listening"; no "Invalid or missing environment variables", no "Role bootstrap failed".
-4. Note the service URL (`https://<service>.onrender.com`); Claude then sets the R2 CORS (section 1.3).
+4. Note the service URL (`https://<service>.onrender.com`); then set the R2 CORS (section 1.3).
 
 ### Running on the free Gemini tier (`GEMINI_TIER=free`)
 
@@ -143,7 +143,7 @@ limit for your IP.
    a source PDF opened in the UI loads (signed link; a blank PDF usually means CORS).
 4. **Cookie.** `dc_uid` is `Secure`, `HttpOnly`, `SameSite=Lax`.
 5. **Streaming.** An answer streams token by token. Render's edge compresses responses; the answer stream is sent with
-   `Cache-Control: no-cache, no-transform`. If answers arrive all at once, tell Claude.
+   `Cache-Control: no-cache, no-transform`. If answers arrive all at once, check that the edge is not buffering `text/event-stream`.
 
 ## 7. When the free database expires (30 days)
 
