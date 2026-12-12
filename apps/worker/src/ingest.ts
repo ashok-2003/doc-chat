@@ -55,7 +55,6 @@ import {
   chunkHash,
   countTokens,
   detectLang,
-  docxToBlocks,
   flagInstructions,
   markdownToBlocks,
   mergeCrossPageTables,
@@ -65,7 +64,6 @@ import {
   sha256Hex,
   sniffKind,
   tableShapeOk,
-  textToBlocks,
   type Block,
   type Page,
   type PageRoute,
@@ -74,7 +72,7 @@ import {
 import { ERROR_MESSAGES, PROCESSING_STATUSES, RAG, type VersionStats } from "@doc-chat/shared";
 import type { Pool } from "pg";
 import { GENERIC_FAILURE, GoneError, ValidationError, pgCode } from "./errors.js";
-import { IsolationError, openPdfIsolated, type PdfLimits } from "./pdf-isolate.js";
+import { IsolationError, openPdfIsolated, parseDocumentIsolated, type PdfLimits } from "./pdf-isolate.js";
 
 /** Text layer v1 + the page reader's model + reader prompt/rules v1: changing any of them invalidates the page cache. */
 export const PARSER_VERSION = `tl1+${MODELS.flash}+r1`;
@@ -412,12 +410,9 @@ async function parse(
   span: Span,
 ): Promise<Parsed> {
   if (kind === "pdf") return parsePdf(deps, job, bytes, compare, span);
-  if (kind === "docx") {
-    const { blocks, flagged } = await docxToBlocks(bytes);
-    return { blocks, forceFlag: flagged, lowPages: new Set() };
-  }
-  const text = new TextDecoder("utf-8").decode(bytes);
-  return { blocks: textToBlocks(text, kind), forceFlag: false, lowPages: new Set() };
+  // DOCX, TXT and MD parse in a heap-capped thread too (see pdf-isolate.ts), so a big file cannot exhaust the process.
+  const { blocks, flagged } = await parseDocumentIsolated(bytes, kind, deps.pdfLimits);
+  return { blocks, forceFlag: flagged, lowPages: new Set() };
 }
 
 /** True while the version still exists and is being processed (not deleted, failed or replaced). */

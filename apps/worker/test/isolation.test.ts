@@ -3,7 +3,8 @@
 import { inject, afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startWorker } from "../src/boss.js";
 import { ingestVersion } from "../src/ingest.js";
-import { DEFAULT_PDF_LIMITS } from "../src/pdf-isolate.js";
+import { CorruptFileError, textToBlocks } from "@doc-chat/rag";
+import { DEFAULT_PDF_LIMITS, IsolationError, parseDocumentIsolated } from "../src/pdf-isolate.js";
 import {
   makeDeps,
   makePdf,
@@ -112,5 +113,40 @@ describe("PDF isolation", () => {
       await worker.boss.stop({ graceful: false });
       await env.pool.query("DELETE FROM pgboss.job WHERE name IN ('ingest', 'purge-files')");
     }
+  });
+});
+
+describe("DOCX, TXT and MD isolation", () => {
+  const enc = (t: string) => new TextEncoder().encode(t);
+  const limits = { extractMs: 60_000, renderMs: 30_000, heapMb: 256 };
+
+  it("returns the same blocks as parsing in place, and flags a DOCX with white text", async () => {
+    const md = "# Policy\n\nIntro.\n\n| Grade | Allowance |\n|---|---|\n| A | 5,000 |\n";
+    expect(await parseDocumentIsolated(enc(md), "md", limits)).toEqual({
+      blocks: textToBlocks(md, "md"),
+      flagged: false,
+    });
+    expect((await parseDocumentIsolated(await readFixture("hidden.docx"), "docx", limits)).flagged).toBe(true);
+  });
+
+  it("does not detach the caller's bytes", async () => {
+    const bytes = enc("Alpha beta gamma.");
+    await parseDocumentIsolated(bytes, "txt", limits);
+    expect(bytes.byteLength).toBe(17);
+  });
+
+  it("a corrupt DOCX is a CorruptFileError, not a crash", async () => {
+    await expect(parseDocumentIsolated(enc("not a zip"), "docx", limits)).rejects.toBeInstanceOf(CorruptFileError);
+  });
+
+  it("a deadline ends the thread with an IsolationError", async () => {
+    await expect(parseDocumentIsolated(enc("Alpha."), "txt", { ...limits, extractMs: 1 })).rejects.toBeInstanceOf(
+      IsolationError,
+    );
+  });
+
+  it("a file too big for the heap cap ends the thread, not the process", async () => {
+    const big = enc("Paragraph of ordinary words for the memory test.\n\n".repeat(600_000)); // about 29 MB
+    await expect(parseDocumentIsolated(big, "txt", { ...limits, heapMb: 8 })).rejects.toBeInstanceOf(IsolationError);
   });
 });

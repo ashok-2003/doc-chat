@@ -4,6 +4,9 @@
 // deadline or a crash terminates the thread and fails the version (IsolationError, which the ingest maps to a
 // non-retryable "We couldn't process this file."); the other jobs of the worker never notice.
 //
+// DOCX, TXT and MD run in the same kind of thread (job "parse-document"): bytes in, blocks out, under the same heap cap
+// and deadline, so a huge text or a zip full of XML cannot take the main thread (which on Render also serves the API) down.
+//
 // One file, two roles, like the API's inspect-worker. In the main thread it exports `openPdfIsolated`; started as a Worker
 // (workerData.job === "ingest-pdf") it reads the PDF, answers with the text layer and the page routes, then renders the
 // pages it is asked for.
@@ -20,11 +23,14 @@
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import {
   CorruptFileError,
+  docxToBlocks,
   EncryptedPdfError,
   inspectPdf,
   openPageRenderer,
   readPdfTextLayer,
   routePages,
+  textToBlocks,
+  type Block,
   type PageRenderer,
   type PageRoute,
   type TextLayerPage,
@@ -100,7 +106,69 @@ if (!isMainThread && parentPort && (workerData as { job?: string } | null)?.job 
   }
 }
 
+// The thread of a DOCX, TXT or MD file.
+if (!isMainThread && parentPort && (workerData as { job?: string } | null)?.job === "parse-document") {
+  const port = parentPort;
+  const { bytes, kind } = workerData as { bytes: Uint8Array; kind: DocumentKind };
+  try {
+    if (kind === "docx") {
+      const { blocks, flagged } = await docxToBlocks(bytes);
+      port.postMessage({ type: "blocks", blocks, flagged } satisfies TextFromThread);
+    } else {
+      const blocks = textToBlocks(new TextDecoder("utf-8").decode(bytes), kind);
+      port.postMessage({ type: "blocks", blocks, flagged: false } satisfies TextFromThread);
+    }
+  } catch (error) {
+    // A corrupt file is the file's fault; anything else is the thread's, and is left to crash it (IsolationError).
+    if (!(error instanceof CorruptFileError)) throw error;
+    port.postMessage({ type: "corrupt", message: error.message } satisfies TextFromThread);
+  }
+}
+
 // ---- the main thread ----
+
+export type DocumentKind = "docx" | "txt" | "md";
+type TextFromThread = { type: "blocks"; blocks: Block[]; flagged: boolean } | { type: "corrupt"; message: string };
+
+/**
+ * Parses a DOCX, TXT or MD file in a worker thread with the PDF thread's heap cap and extraction deadline. `flagged` is
+ * true when a DOCX has visible white text. Throws CorruptFileError, or IsolationError when the thread ran out of time or
+ * memory. `bytes` is not detached or changed.
+ */
+export function parseDocumentIsolated(
+  bytes: Uint8Array,
+  kind: DocumentKind,
+  limits: PdfLimits = DEFAULT_PDF_LIMITS,
+): Promise<{ blocks: Block[]; flagged: boolean }> {
+  const copy = new Uint8Array(bytes);
+  const isTs = import.meta.url.endsWith(".ts");
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { job: "parse-document", bytes: copy, kind },
+    transferList: [copy.buffer as ArrayBuffer],
+    resourceLimits: { maxOldGenerationSizeMb: limits.heapMb },
+    ...(isTs && { execArgv: ["--import", "tsx"] }),
+  });
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (done: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void worker.terminate();
+      done();
+    };
+    const timer = setTimeout(() => finish(() => reject(new IsolationError("timeout"))), limits.extractMs);
+    worker.on("message", (m: TextFromThread) =>
+      finish(() =>
+        m.type === "blocks"
+          ? resolve({ blocks: m.blocks, flagged: m.flagged })
+          : reject(new CorruptFileError(m.message)),
+      ),
+    );
+    worker.on("error", () => finish(() => reject(new IsolationError("crash"))));
+    worker.on("exit", () => finish(() => reject(new IsolationError("crash"))));
+  });
+}
 
 export type IsolatedPdf = {
   layer: TextLayerPage[];
