@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { deflateSync, crc32 } from "node:zlib";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { PDFDocument, StandardFonts } from "@cantoo/pdf-lib";
@@ -185,4 +186,45 @@ export async function jobs(env: Env, queue: string): Promise<{ data: { keys?: st
     [queue],
   );
   return rows;
+}
+
+const crcChunk = (type: string, data: Buffer): Buffer => {
+  const body = Buffer.concat([Buffer.from(type, "latin1"), data]);
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([len, body, crc]);
+};
+
+/** A 3x3 black-and-white PNG whose nine pixels spell `n` in binary: every n below 512 is a different image. */
+function numberedPng(n: number): Uint8Array {
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(3, 0);
+  ihdr.writeUInt32BE(3, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8); // 8-bit RGB
+  const rows: number[] = [];
+  for (let y = 0; y < 3; y++) {
+    rows.push(0);
+    for (let x = 0; x < 3; x++) {
+      const v = (n >> (y * 3 + x)) & 1 ? 0 : 255;
+      rows.push(v, v, v);
+    }
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    crcChunk("IHDR", ihdr),
+    crcChunk("IDAT", deflateSync(Buffer.from(rows))),
+    crcChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/** A PDF of `count` image-only pages (scans), each a different image so none is served from another's cache. */
+export async function makeScanPdf(count: number): Promise<Uint8Array> {
+  const doc = await PDFDocument.create({ updateMetadata: false });
+  for (let n = 0; n < count; n++) {
+    const page = doc.addPage([612, 792]);
+    page.drawImage(await doc.embedPng(numberedPng(n)), { x: 0, y: 0, width: 612, height: 792 });
+  }
+  return doc.save();
 }

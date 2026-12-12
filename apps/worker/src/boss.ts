@@ -7,6 +7,7 @@ import { z } from "zod";
 import { GENERIC_FAILURE, pgCode } from "./errors.js";
 import { failVersion, ingestVersion, type IngestDeps } from "./ingest.js";
 import { purgeFiles } from "./purge.js";
+import { SWEEP_CRON, SWEEP_QUEUE, sweepStuckIngests } from "./sweeper.js";
 
 const IngestData = z.object({ userId: z.uuid(), versionId: z.uuid() });
 const PurgeData = z.object({ userId: z.string(), keys: z.array(z.string()) });
@@ -28,7 +29,7 @@ export async function startWorker(opts: {
   log: WorkerLog;
 }): Promise<{ boss: PgBoss; enqueue: Enqueue; stop(): Promise<void> }> {
   const { log } = opts;
-  const boss = new PgBoss({ connectionString: opts.migratorUrl, migrate: false, schedule: false });
+  const boss = new PgBoss({ connectionString: opts.migratorUrl, migrate: false, schedule: true });
   boss.on("error", (error) => log("queue_error", errorFields(error)));
   await boss.start();
   const enqueue = createEnqueue(boss);
@@ -63,6 +64,13 @@ export async function startWorker(opts: {
       const outcome = await failVersion(deps, data, GENERIC_FAILURE);
       log("ingest_gave_up", { jobId: job.id, versionId: data.versionId, outcome, ...errorFields(error) });
     }
+  });
+
+  // The sweeper: a schedule (run by one worker at a time) sends a job, and any worker handles it.
+  await boss.createQueue(SWEEP_QUEUE);
+  await boss.schedule(SWEEP_QUEUE, SWEEP_CRON);
+  await boss.work(SWEEP_QUEUE, { batchSize: 1 }, async () => {
+    await sweepStuckIngests(deps);
   });
 
   await boss.work("purge-files", { batchSize: 1 }, async ([job]) => {

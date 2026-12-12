@@ -156,7 +156,7 @@ export async function getVersion(
 }
 
 /**
- * Moves a version along: sets the status if given, merges `stats` into the stored stats (top-level keys replaced), and
+ * Moves a version along: sets the status if given, merges `stats` into the stored stats (top-level keys replaced; `clearStats` keys then removed), and
  * sets or clears (null) the error if given. Returns false, changing nothing, when the version is gone (its document was
  * deleted) or, with `from`, when its status is not one of those: a guard so a stale job cannot move a finished, failed
  * or replaced version back to a processing status.
@@ -167,6 +167,8 @@ export async function setVersionState(
   s: {
     status?: VersionStatus;
     stats?: Partial<VersionStats>;
+    /** Stats keys to remove (for a key that has no "none" value, such as `partial`); applied after the merge. */
+    clearStats?: readonly (keyof VersionStats)[];
     error?: string | null;
     from?: readonly VersionStatus[];
   },
@@ -174,7 +176,7 @@ export async function setVersionState(
   const { rowCount } = await tx.client.query(
     `UPDATE document_versions
      SET status = coalesce($2::text, status),
-         stats = stats || $3::jsonb,
+         stats = (stats || $3::jsonb) - $7::text[],
          error = CASE WHEN $4::boolean THEN $5::text ELSE error END
      WHERE id = $1 AND ($6::text[] IS NULL OR status = ANY($6::text[]))`,
     [
@@ -184,6 +186,7 @@ export async function setVersionState(
       s.error !== undefined,
       s.error ?? null,
       s.from ? [...s.from] : null,
+      [...(s.clearStats ?? [])],
     ],
   );
   return (rowCount ?? 0) > 0;

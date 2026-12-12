@@ -270,6 +270,17 @@ describe("document lifecycle: listing and version state", () => {
     expect(await withUser(life.pool, u, (tx) => setVersionState(tx, versionId, {}))).toBe(true);
   });
 
+  it("setVersionState removes the stats keys named in clearStats after merging", async () => {
+    const u = await createTestUser(life.pool);
+    const { versionId } = await withUser(life.pool, u, (tx) => createUpload(tx, life.enqueue, fileInput("Cleared")));
+    const set = (s: Parameters<typeof setVersionState>[2]) =>
+      withUser(life.pool, u, (tx) => setVersionState(tx, versionId, s));
+    await set({ stats: { pagesTotal: 3, partial: { searchablePages: 1, totalPages: 3 } } });
+    await set({ stats: { pagesDone: 2 }, clearStats: ["partial", "unreadHiddenPages"] });
+    const { stats } = (await withUser(life.pool, u, (tx) => getVersion(tx, versionId)))!;
+    expect(stats).toEqual({ pagesTotal: 3, pagesDone: 2 });
+  });
+
   it("setVersionState with `from` changes nothing and returns false unless the status is one of them", async () => {
     const u = await createTestUser(life.pool);
     const { versionId } = await withUser(life.pool, u, (tx) => createUpload(tx, life.enqueue, fileInput("Guarded")));

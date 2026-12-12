@@ -109,7 +109,9 @@ type ChunkRow = {
   confidence: "high" | "low";
 };
 
-type Parsed = { blocks: Block[]; forceFlag: boolean; lowPages: Set<number> };
+/** `pause`: the reading budget ran out mid-document; `searchablePages` of `totalPages` have text, the rest wait for `resumeAt`. */
+type Pause = { resumeAt: Date; searchablePages: number; totalPages: number };
+type Parsed = { blocks: Block[]; forceFlag: boolean; lowPages: Set<number>; pause?: Pause };
 
 /** Runs one ingest job. Retried jobs resume cheaply: everything already cached is skipped. */
 export async function ingestVersion(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
@@ -171,13 +173,7 @@ async function handle(deps: IngestDeps, job: IngestJob, error: unknown): Promise
     if (!exists) return "gone";
     throw error;
   }
-  if (error instanceof BudgetExhaustedError) {
-    const stats = { resumeAt: error.resetAt.toISOString() };
-    const ok = await withUser(deps.pool, job.userId, (tx) =>
-      guarded(tx, job.versionId, { status: "waiting_budget", stats }),
-    );
-    return ok ? "paused" : "gone";
-  }
+  if (error instanceof BudgetExhaustedError) return (await pauseVersion(deps, job, error.resetAt)) ? "paused" : "gone";
   const invalid = asValidation(error);
   if (invalid) return failVersion(deps, job, invalid.message);
   throw error;
@@ -189,6 +185,53 @@ function asValidation(error: unknown): ValidationError | null {
   if (error instanceof CorruptFileError) return new ValidationError(ERROR_MESSAGES.corrupt_file);
   if ((error as { name?: unknown } | null)?.name === "ObjectNotFoundError") return new ValidationError(GENERIC_FAILURE);
   return null;
+}
+
+/** Where a paused version's resume job is found: one per version, so a pause never queues a second. */
+const resumeKey = (versionId: string): string => `resume:${versionId}`;
+
+/** Sends the one job that resumes a paused version at `resumeAt`, unless one is already waiting. Runs on the pause's transaction. */
+async function sendResume(deps: IngestDeps, tx: UserTx, job: IngestJob, resumeAt: Date): Promise<void> {
+  const { rows } = await tx.client.query(
+    "SELECT 1 FROM pgboss.job WHERE name = 'ingest' AND singleton_key = $1 AND state IN ('created', 'retry', 'active') LIMIT 1",
+    [resumeKey(job.versionId)],
+  );
+  if (rows.length > 0) return;
+  await deps.enqueue(
+    tx,
+    "ingest",
+    { userId: job.userId, versionId: job.versionId },
+    {
+      startAfter: resumeAt,
+      singletonKey: resumeKey(job.versionId),
+    },
+  );
+}
+
+/** Moves the version to waiting_budget and queues its resume, in one transaction; false when the version is gone or over. */
+async function pauseVersion(
+  deps: IngestDeps,
+  job: IngestJob,
+  resumeAt: Date,
+  partial?: VersionStats["partial"],
+): Promise<boolean> {
+  return withUser(deps.pool, job.userId, async (tx) => {
+    const stats: Partial<VersionStats> = { resumeAt: resumeAt.toISOString() };
+    if (partial) stats.partial = partial;
+    if (!(await guarded(tx, job.versionId, { status: "waiting_budget", stats }))) return false;
+    await sendResume(deps, tx, job, resumeAt);
+    return true;
+  });
+}
+
+/** A partly read version may go live only when nothing else of its document is live (a new document, or itself resumed). */
+async function mayGoLivePartly(tx: UserTx, versionId: string): Promise<boolean> {
+  const { rows } = await tx.client.query<{ active: string | null }>(
+    `SELECT d.active_version_id AS active FROM document_versions v JOIN documents d ON d.id = v.document_id WHERE v.id = $1`,
+    [versionId],
+  );
+  const active = rows[0]?.active ?? null;
+  return active === null || active === versionId;
 }
 
 async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
@@ -209,13 +252,34 @@ async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
   if (!kind) throw new ValidationError(ERROR_MESSAGES.unsupported_type);
 
   const parsed = await parse(deps, job, kind, bytes);
+  const { pause } = parsed;
   const chunks = toChunkRows(chunkBlocks(parsed.blocks), version.title, parsed);
+  // A new version of a document that already answers never goes live half read: the old one keeps answering, and this
+  // one is not even indexed until it can be read whole.
+  const live = pause ? await db((tx) => mayGoLivePartly(tx, versionId)) : true;
+  const partial = pause && live ? { searchablePages: pause.searchablePages, totalPages: pause.totalPages } : undefined;
+  if (pause && (!live || chunks.length === 0)) {
+    return (await pauseVersion(deps, job, pause.resumeAt, partial)) ? "paused" : "gone";
+  }
   if (chunks.length === 0) throw new ValidationError("We couldn't find any text in this file.");
 
   await move({ status: "indexing" });
   await embedAndWrite(deps, job, chunks);
   try {
-    await db((tx) => activateVersion(tx, deps.enqueue, versionId));
+    await db(async (tx) => {
+      await activateVersion(tx, deps.enqueue, versionId);
+      if (!pause) {
+        await setVersionState(tx, versionId, { clearStats: ["partial"] });
+        return;
+      }
+      // Live with the pages read so far; the status goes back to waiting_budget in the same transaction as the switch.
+      await setVersionState(tx, versionId, {
+        status: "waiting_budget",
+        stats: { partial, resumeAt: pause.resumeAt.toISOString() },
+        from: ["ready"],
+      });
+      await sendResume(deps, tx, job, pause.resumeAt);
+    });
   } catch (error) {
     if (error instanceof NotFoundError) return "gone";
     if (error instanceof StaleVersionError) {
@@ -226,7 +290,7 @@ async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
     }
     throw error;
   }
-  return "done";
+  return pause ? "paused" : "done";
 }
 
 // ---- parsing ----
@@ -338,6 +402,8 @@ async function parsePages(
   const fresh = new Map<string, PageParse>(); // parses made in this run: a page that repeats is parsed once
   const lowPages = new Set<number>();
   const unreadHidden = new Set<number>(); // hidden-text pages the reader was not allowed to read
+  const unread = new Set<number>(); // every page the reader was not allowed to read: no text yet, read on resume
+  let pauseAt: Date | null = null; // set once a page that must be read was refused: the budget is gone until then
   const pages: Page[] = [];
   let done = 0;
   let reused = 0;
@@ -434,9 +500,21 @@ async function parsePages(
       let parse: PageParse | null | undefined = cached.get(hash) ?? fresh.get(hash);
       if (cached.has(hash)) reused++;
       if (!parse) {
-        let made: (PageParse & { cache: boolean }) | null;
-        if (route.hard) made = await readHard(p, route);
-        else made = { markdown: blocksToMarkdown(p.blocks), confidence: "high", source: "text_layer", cache: true };
+        let made: (PageParse & { cache: boolean }) | null = null;
+        if (route.hard) {
+          // Once the budget is gone no further page is rendered or asked for: text-layer pages and cached reads go on.
+          if (pauseAt) {
+            if (route.reasons.includes("invisible-text")) unreadHidden.add(p.pageNo);
+          } else {
+            try {
+              made = await readHard(p, route);
+            } catch (error) {
+              if (!(error instanceof BudgetExhaustedError)) throw error;
+              pauseAt = error.resetAt;
+            }
+          }
+          if (!made) unread.add(p.pageNo);
+        } else made = { markdown: blocksToMarkdown(p.blocks), confidence: "high", source: "text_layer", cache: true };
         if (made) {
           const { cache, ...stored } = made;
           parse = stored;
@@ -458,21 +536,25 @@ async function parsePages(
       if (done % PAGE_PROGRESS_EVERY === 0 && done < layer.length) await flush();
     }
   } catch (error) {
-    // A budget pause keeps what was read so far: the resumed job finds those pages in the cache.
-    if (error instanceof BudgetExhaustedError) await flush();
+    // Pages read so far stay cached whatever stops the run: a retry or the resumed job finds them.
+    await flush().catch(() => {});
     throw error;
   }
   await flush();
-  if (lowPages.size > 0 || unreadHidden.size > 0) {
-    const stats: Partial<VersionStats> = {};
-    if (lowPages.size > 0) stats.lowConfidencePages = [...lowPages];
-    if (unreadHidden.size > 0) stats.unreadHiddenPages = [...unreadHidden];
-    await db(async (tx) => {
-      if (!(await guarded(tx, job.versionId, { stats }))) throw new GoneError();
-    });
-  }
+  const stats: Partial<VersionStats> = {};
+  const clearStats: (keyof VersionStats)[] = [];
+  if (lowPages.size > 0) stats.lowConfidencePages = [...lowPages];
+  else clearStats.push("lowConfidencePages");
+  if (unreadHidden.size > 0) stats.unreadHiddenPages = [...unreadHidden];
+  else clearStats.push("unreadHiddenPages"); // a resumed run that read them leaves no trace of the pause
+  await db(async (tx) => {
+    if (!(await guarded(tx, job.versionId, { stats, clearStats }))) throw new GoneError();
+  });
 
-  return { blocks: mergeCrossPageTables(removeRepeatedHeadersFooters(pages)), forceFlag: false, lowPages };
+  const pause = pauseAt
+    ? { resumeAt: pauseAt, searchablePages: layer.length - unread.size, totalPages: layer.length }
+    : undefined;
+  return { blocks: mergeCrossPageTables(removeRepeatedHeadersFooters(pages)), forceFlag: false, lowPages, pause };
 }
 
 /** Reports every provider call's cost to ai_usage for the job's user and sums it into `cost` (for the reserve/settle pair around a call). */

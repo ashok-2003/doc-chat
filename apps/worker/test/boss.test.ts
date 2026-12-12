@@ -42,6 +42,13 @@ describe("worker queues", () => {
     expect(queue).toMatchObject({ retryLimit: 3, retryBackoff: true, expireInSeconds: 1800 });
   });
 
+  it("schedules the stuck-ingest sweeper every 15 minutes", async () => {
+    const schedules = await worker.boss.getSchedules();
+    expect(schedules).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "sweep-ingest", cron: "*/15 * * * *" })]),
+    );
+  });
+
   it("marks an encrypted PDF failed without a retry and purges its file", async () => {
     const u = await newUser(env);
     const v = await upload(env, u, { name: "e.pdf", bytes: await readFixture("encrypted.pdf") });
