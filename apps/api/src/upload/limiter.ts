@@ -1,3 +1,4 @@
+import { positiveIntFromEnv } from "@doc-chat/shared";
 import { HttpError } from "../errors.js";
 
 export type Limiter = { acquire(): Promise<() => void> };
@@ -48,5 +49,6 @@ const once = (fn: () => void): (() => void) => {
   };
 };
 
-/** At most 3 inspections at once; wait at most 15 s. */
-export const defaultLimiter = (): Limiter => createLimiter({ max: 3, maxWaitMs: 15_000 });
+/** At most INSPECT_CONCURRENCY (default 3) inspections at once; wait at most 15 s. */
+export const defaultLimiter = (env: NodeJS.ProcessEnv = process.env): Limiter =>
+  createLimiter({ max: positiveIntFromEnv(env.INSPECT_CONCURRENCY, 3), maxWaitMs: 15_000 });

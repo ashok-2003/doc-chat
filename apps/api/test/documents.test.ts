@@ -288,7 +288,7 @@ describe("inspect worker", () => {
   });
 });
 
-describe("receive deadline (M6)", () => {
+describe("receive deadline", () => {
   it("gives a 25 MB upload 180 s, so links down to about 1.1 Mbit/s finish", () => {
     expect(receiveDeadlineMs(LIMITS.file.maxBytes)).toBe(180_000);
     expect(receiveDeadlineMs(LIMITS.file.maxBytes * 2)).toBe(180_000);

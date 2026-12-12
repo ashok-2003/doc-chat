@@ -23,11 +23,15 @@ services:
         value: gemini
       - key: GEMINI_TIER
         value: free
-      # Memory on 512 MB: the process heap, the PDF parser thread's heap, one ingest at a time, small pools.
+      # Memory on 512 MB: the process heap, the parser thread's heap (PDF, DOCX, TXT, MD), the upload-inspection thread, one ingest at a time, small pools.
       - key: NODE_HEAP_MB
         value: "192"
       - key: PDF_HEAP_MB
         value: "160"
+      - key: INSPECT_HEAP_MB
+        value: "128"
+      - key: INSPECT_CONCURRENCY
+        value: "1"
       - key: INGEST_CONCURRENCY
         value: "1"
       - key: DB_POOL_MAX

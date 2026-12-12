@@ -44,6 +44,11 @@ describe("deploy files", () => {
   it("render.yaml reads the client address from Cloudflare's header, so rate limits key on the visitor", () => {
     expect(read("render.yaml")).toMatch(/- key: CLIENT_IP_HEADER\n {8}value: cf-connecting-ip\n/);
   });
+  it("render.yaml sizes the upload-inspection threads for 512 MB", () => {
+    const blueprint = read("render.yaml");
+    expect(blueprint).toMatch(/- key: INSPECT_HEAP_MB\n {8}value: "128"\n/);
+    expect(blueprint).toMatch(/- key: INSPECT_CONCURRENCY\n {8}value: "1"\n/);
+  });
   it("compose runs the local stack in development, so the fake AI provider and plain-HTTP cookies work", () => {
     expect(read("docker-compose.yml")).toMatch(/x-app-env: &app-env\n(?: {2}.*\n)*? {2}NODE_ENV: development\n/);
   });
