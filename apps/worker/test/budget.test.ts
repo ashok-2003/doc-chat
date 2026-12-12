@@ -33,7 +33,7 @@ const midnight = (d: Date): Date => new Date(Date.UTC(d.getUTCFullYear(), d.getU
  * A spend guard with a clock of its own: each user has `LIMITS.user.aiPagesPerDay` pages a day; the reading pool lets
  * `poolPages` page reservations through a day (a page reservation is the only one above a tenth of a cent).
  */
-function budget(clock: { now: Date }, o: { poolPages?: number } = {}) {
+function budget(clock: { now: Date }, o: { poolPages?: number; dailyPages?: number } = {}) {
   const day = () => clock.now.toISOString().slice(0, 10);
   const pages = new Map<string, number>();
   const reserved = new Map<string, number>();
@@ -41,7 +41,7 @@ function budget(clock: { now: Date }, o: { poolPages?: number } = {}) {
     takeAiPages: async (userId, wanted) => {
       const key = `${userId}:${day()}`;
       const used = pages.get(key) ?? 0;
-      const granted = Math.min(wanted, LIMITS.user.aiPagesPerDay - used);
+      const granted = Math.min(wanted, (o.dailyPages ?? LIMITS.user.aiPagesPerDay) - used);
       pages.set(key, used + granted);
       return granted;
     },
@@ -132,6 +132,52 @@ describe("reading budget", () => {
     expect(after.lastPage).toBe(300);
     expect(after.active).toBe(v.versionId);
     expect(await resumeJobs(v.versionId)).toHaveLength(1); // the resume job is not sent a second time
+  });
+
+  it("pauses again on later days, queuing one resume job each time, and finishes on the last", async () => {
+    // 40 scan pages with 15 AI pages a day: reads 15, 15 and 10 over three days (the file limit is 300 pages, so the
+    // daily quota is shrunk instead of growing the file).
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "three-days.pdf", bytes: await makeScanPdf(40) });
+    const clock = { now: new Date("2030-07-01T08:00:00Z") };
+    const spend = budget(clock, { dailyPages: 15 });
+    const day = async () => {
+      const d = makeDeps(env, { spend, readPage: async ({ pageNo }) => scanText(pageNo) });
+      d.deps.now = () => clock.now;
+      // the delivered resume job is active while it runs, as in the real queue
+      await env.pool.query("UPDATE pgboss.job SET state = 'active' WHERE singleton_key = $1 AND state = 'created'", [
+        `resume:${v.versionId}`,
+      ]);
+      const outcome = await ingestVersion(d.deps, v);
+      await env.pool.query("UPDATE pgboss.job SET state = 'completed' WHERE singleton_key = $1 AND state = 'active'", [
+        `resume:${v.versionId}`,
+      ]);
+      return { outcome, reads: d.readerSpy.pages.length };
+    };
+    const waiting = async () => (await resumeJobs(v.versionId)).filter((j) => j.state === "created");
+
+    expect(await day()).toEqual({ outcome: "paused", reads: 15 });
+    expect((await version(env, u, v.versionId))?.stats.partial).toEqual({ searchablePages: 15, totalPages: 40 });
+    expect(await waiting()).toHaveLength(1);
+
+    clock.now = new Date("2030-07-02T00:00:05Z"); // a resumed run of an already live partial version pauses again
+    expect(await day()).toEqual({ outcome: "paused", reads: 15 });
+    const second = await version(env, u, v.versionId);
+    expect(second?.status).toBe("waiting_budget");
+    expect(second?.stats.partial).toEqual({ searchablePages: 30, totalPages: 40 });
+    expect(second?.stats.resumeAt).toBe("2030-07-03T00:00:00.000Z");
+    expect((await state(u, v.versionId, v.documentId)).active).toBe(v.versionId);
+    const queued = await waiting();
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.start_after.toISOString()).toBe("2030-07-03T00:00:00.000Z");
+
+    clock.now = new Date("2030-07-03T00:00:05Z");
+    expect(await day()).toEqual({ outcome: "done", reads: 10 });
+    const done = await version(env, u, v.versionId);
+    expect(done?.status).toBe("ready");
+    expect(done?.stats.partial).toBeUndefined();
+    expect((await state(u, v.versionId, v.documentId)).pages).toBe(40);
+    expect(await waiting()).toHaveLength(0);
   });
 
   it("global pool exhausted mid-document pauses the same way", async () => {
@@ -277,6 +323,25 @@ describe("sweeper", () => {
     await endJob(finished.versionId, "3 hours");
     await sweepStuckIngests(env);
     for (const x of [recent, paused, finished]) expect(await liveJobs(x.versionId)).toBe(0);
+  });
+
+  it("re-sends a paused version whose resume job was lost, once its resumeAt has passed", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "lost.pdf", bytes: await makeScanPdf(6) });
+    await endJob(v.versionId, "3 hours"); // the upload's own job is over
+    const clock = { now: new Date("2030-09-01T10:00:00Z") };
+    const d = makeDeps(env, { spend: budget(clock, { dailyPages: 3 }) });
+    d.deps.now = () => clock.now;
+    expect(await ingestVersion(d.deps, v)).toBe("paused");
+    await endJob(v.versionId, "3 hours");
+    await env.pool.query("DELETE FROM pgboss.job WHERE singleton_key = $1", [`resume:${v.versionId}`]);
+    await sweepStuckIngests(env, () => new Date("2030-09-01T12:00:00Z")); // before resumeAt: not due
+    expect(await liveJobs(v.versionId)).toBe(0);
+    const later = () => new Date("2030-09-02T01:00:00Z");
+    await sweepStuckIngests(env, later);
+    expect(await liveJobs(v.versionId)).toBe(1);
+    await sweepStuckIngests(env, later); // a job is queued now: not sent again
+    expect(await liveJobs(v.versionId)).toBe(1);
   });
 
   it("measures 'long ago' on the injected clock", async () => {

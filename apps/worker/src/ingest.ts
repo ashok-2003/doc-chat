@@ -190,10 +190,13 @@ function asValidation(error: unknown): ValidationError | null {
 /** Where a paused version's resume job is found: one per version, so a pause never queues a second. */
 const resumeKey = (versionId: string): string => `resume:${versionId}`;
 
-/** Sends the one job that resumes a paused version at `resumeAt`, unless one is already waiting. Runs on the pause's transaction. */
+/**
+ * Sends the one job that resumes a paused version at `resumeAt`, unless one is still waiting to run. Runs on the pause's
+ * transaction. A resume job that pauses again is itself "active" while it does: only created or retry jobs count.
+ */
 async function sendResume(deps: IngestDeps, tx: UserTx, job: IngestJob, resumeAt: Date): Promise<void> {
   const { rows } = await tx.client.query(
-    "SELECT 1 FROM pgboss.job WHERE name = 'ingest' AND singleton_key = $1 AND state IN ('created', 'retry', 'active') LIMIT 1",
+    "SELECT 1 FROM pgboss.job WHERE name = 'ingest' AND singleton_key = $1 AND state IN ('created', 'retry') LIMIT 1",
     [resumeKey(job.versionId)],
   );
   if (rows.length > 0) return;
@@ -273,11 +276,12 @@ async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
         return;
       }
       // Live with the pages read so far; the status goes back to waiting_budget in the same transaction as the switch.
-      await setVersionState(tx, versionId, {
+      const moved = await setVersionState(tx, versionId, {
         status: "waiting_budget",
         stats: { partial, resumeAt: pause.resumeAt.toISOString() },
         from: ["ready"],
       });
+      if (!moved) throw new GoneError(); // rolls the switch back too: no resume job for a version that is not waiting
       await sendResume(deps, tx, job, pause.resumeAt);
     });
   } catch (error) {
@@ -537,7 +541,13 @@ async function parsePages(
     }
   } catch (error) {
     // Pages read so far stay cached whatever stops the run: a retry or the resumed job finds them.
-    await flush().catch(() => {});
+    await flush().catch((flushError: unknown) =>
+      deps.log?.("flush_failed", {
+        versionId: job.versionId,
+        errName: flushError instanceof Error ? flushError.name : "unknown",
+        errCode: pgCode(flushError),
+      }),
+    );
     throw error;
   }
   await flush();

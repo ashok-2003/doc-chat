@@ -1,6 +1,6 @@
 // The safety net for lost jobs: every 15 minutes, re-sends ingest for versions that are still being processed but have
 // no live job. Ingest is idempotent and lock-guarded, so a duplicate does no harm. A version waiting for the reading
-// budget is left alone: its resume job is already queued for the next UTC midnight.
+// budget is re-sent only once its resumeAt has passed with no job left for it.
 import { withUser } from "@doc-chat/db";
 import { PROCESSING_STATUSES } from "@doc-chat/shared";
 import type { IngestDeps } from "./ingest.js";
@@ -10,7 +10,8 @@ export const SWEEP_CRON = "*/15 * * * *";
 /** A version whose latest job ended less than this long ago is not stuck yet. */
 export const STUCK_AFTER_MS = 60 * 60 * 1000;
 
-const STUCK_STATUSES = PROCESSING_STATUSES.filter((s) => s !== "waiting_budget");
+// A paused version counts once its resumeAt has passed: its resume job is gone, or it would be waiting (live) still.
+const STUCK_STATUSES = PROCESSING_STATUSES;
 const UUID = "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$";
 
 /** Returns how many ingest jobs it re-sent. Reads job data (ids only) from pg-boss: row-level security hides other users' versions, so each user's versions are checked as that user. */
@@ -42,8 +43,10 @@ export async function sweepStuckIngests(
   for (const { userId, versionIds } of rows) {
     sent += await withUser(deps.pool, userId, async (tx) => {
       const { rows: stuck } = await tx.client.query<{ id: string }>(
-        "SELECT id FROM document_versions WHERE id = ANY($1::uuid[]) AND status = ANY($2::text[])",
-        [versionIds, STUCK_STATUSES],
+        `SELECT id FROM document_versions
+         WHERE id = ANY($1::uuid[]) AND status = ANY($2::text[])
+           AND (status <> 'waiting_budget' OR (stats->>'resumeAt')::timestamptz <= $3)`,
+        [versionIds, STUCK_STATUSES, now()],
       );
       for (const { id } of stuck) await deps.enqueue(tx, "ingest", { userId, versionId: id });
       return stuck.length;

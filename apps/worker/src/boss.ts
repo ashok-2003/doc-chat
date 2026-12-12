@@ -36,7 +36,15 @@ export async function startWorker(opts: {
   const deps: IngestDeps = { ...opts.deps, enqueue, log };
 
   // Queue-level settings: jobs are sent by the API without options, so these are what they run with.
-  await boss.updateQueue("ingest", { expireInSeconds: 1800, retryLimit: 3, retryDelay: 30, retryBackoff: true });
+  // deleteAfterSeconds: the stuck-ingest sweeper finds versions through the ingest job history, because forced row-level
+  // security blocks a scan of document_versions across users. A completed or failed job must outlive any pause.
+  await boss.updateQueue("ingest", {
+    expireInSeconds: 1800,
+    retryLimit: 3,
+    retryDelay: 30,
+    retryBackoff: true,
+    deleteAfterSeconds: 30 * 24 * 60 * 60,
+  });
   await boss.updateQueue("purge-files", { retryLimit: 5, retryDelay: 30, retryBackoff: true });
 
   await boss.work("ingest", { batchSize: 1, localConcurrency: 2, includeMetadata: true }, async ([job]) => {

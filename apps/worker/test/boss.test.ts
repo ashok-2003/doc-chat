@@ -49,6 +49,10 @@ describe("worker queues", () => {
     );
   });
 
+  it("keeps finished ingest jobs for 30 days, which the sweeper relies on", async () => {
+    expect(await worker.boss.getQueue("ingest")).toMatchObject({ deleteAfterSeconds: 30 * 24 * 60 * 60 });
+  });
+
   it("marks an encrypted PDF failed without a retry and purges its file", async () => {
     const u = await newUser(env);
     const v = await upload(env, u, { name: "e.pdf", bytes: await readFixture("encrypted.pdf") });
