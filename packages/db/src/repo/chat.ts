@@ -206,3 +206,36 @@ export async function getSourceChunk(tx: UserTx, versionId: string, contentHash:
   );
   return rows[0] ?? null;
 }
+
+/**
+ * A stored answer to copy for an identical question (answer cache, Task 20): its status, claims and citations, each
+ * citation with the first ordinal in its version holding that content hash (null when the chunk is gone). Null for a
+ * message that is not an answer of this user's, or has no answer content (redacted).
+ */
+export async function getAnswerForCopy(
+  tx: UserTx,
+  messageId: string,
+): Promise<{
+  status: string;
+  claims: StoredClaim[];
+  missing: string | null;
+  citations: (StoredCitation & { ordinal: number | null })[];
+} | null> {
+  const { rows } = await tx.client.query<{ status: string; content: string | null }>(
+    "SELECT status, content FROM messages WHERE id = $1 AND role = 'assistant'",
+    [messageId],
+  );
+  const m = rows[0];
+  if (!m || m.content === null) return null;
+  const answer = parseAnswer(m.content);
+  if (answer.text !== null) return null;
+  const { rows: cited } = await tx.client.query<StoredCitation & { ordinal: number | null }>(
+    `SELECT c.n, c.document_id AS "documentId", c.version_id AS "versionId", c.content_hash AS "contentHash",
+            c.page_start AS "pageStart", c.page_end AS "pageEnd", c.heading_path AS "headingPath", c.quote,
+            (SELECT min(vc.ordinal)::int FROM version_chunks vc
+             WHERE vc.version_id = c.version_id AND vc.content_hash = c.content_hash) AS ordinal
+     FROM citations c WHERE c.message_id = $1 ORDER BY c.n`,
+    [messageId],
+  );
+  return { status: m.status, claims: answer.claims, missing: answer.missing, citations: cited };
+}

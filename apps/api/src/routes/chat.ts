@@ -14,6 +14,7 @@ import { AskRequestSchema, ERROR_MESSAGES, LIMITS, RAG, type MessageDto } from "
 import { Router, type Request, type RequestHandler } from "express";
 import type { Logger } from "pino";
 import { z } from "zod";
+import { createCaches } from "../cache.js";
 import { ask } from "../chat/ask.js";
 import { openSse } from "../chat/sse.js";
 import type { AppDeps } from "../deps.js";
@@ -52,6 +53,7 @@ const errorFields = (error: unknown) => {
 
 export function chatRouter(deps: AppDeps, requireUser: RequestHandler, log: Logger): Router {
   const router = Router();
+  const caches = createCaches(deps.redis, (code) => log.warn({ code }, "cache error"));
 
   router.post("/", requireUser, async (req, res) => {
     const { title } = CreateConversationSchema.parse(req.body ?? {});
@@ -80,7 +82,7 @@ export function chatRouter(deps: AppDeps, requireUser: RequestHandler, log: Logg
       if (!(await conversationExists(tx, id))) return null;
       const earlier = await listMessages(tx, id);
       await saveUserMessage(tx, id, body.question);
-      return historyOf(earlier);
+      return { turns: historyOf(earlier), firstTurn: earlier.length === 0 };
     });
     if (!history) throw new HttpError(404, "not_found");
 
@@ -89,13 +91,14 @@ export function chatRouter(deps: AppDeps, requireUser: RequestHandler, log: Logg
     const started = performance.now();
     try {
       const result = await ask(
-        deps,
+        { ...deps, caches },
         {
           userId: req.userId,
           conversationId: id,
           question: body.question,
           documentIds: body.documentIds,
-          history,
+          history: history.turns,
+          firstTurn: history.firstTurn,
         },
         stream.send,
         abort.signal,
