@@ -54,6 +54,21 @@ export async function startTestDatabase(): Promise<{ migratorUrl: string; runtim
   }
 }
 
+/** Postgres with pgvector and nothing else: no roles, no migrations. `adminUrl` is a superuser (for role-bootstrap tests). */
+export async function startBareDatabase(): Promise<{ adminUrl: string; stop(): Promise<void> }> {
+  const container = await new PostgreSqlContainer(await composeImage("pgvector/pgvector"))
+    .withDatabase("doc_chat")
+    .withUsername("postgres")
+    .withPassword("postgres")
+    .start();
+  return {
+    adminUrl: container.getConnectionUri(),
+    stop: async () => {
+      await container.stop();
+    },
+  };
+}
+
 export async function startTestRedis(): Promise<{ url: string; stop(): Promise<void> }> {
   const container = await new RedisContainer(await composeImage("redis")).start();
   return {

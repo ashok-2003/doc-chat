@@ -6,93 +6,11 @@
 // Environment: ADMIN_DATABASE_URL (superuser), APP_MIGRATOR_PASSWORD and APP_RUNTIME_PASSWORD (16+ characters, needed
 // only for a role that does not exist yet). Passwords are never printed.
 import { pathToFileURL } from "node:url";
+import { planBootstrap, type ExistingRole } from "@doc-chat/db";
 import pg from "pg";
 
-export interface ExistingRole {
-  rolname: string;
-  rolcanlogin: boolean;
-  rolbypassrls: boolean;
-  rolsuper: boolean;
-}
-export interface Step {
-  /** Safe to print: never contains a password. */
-  label: string;
-  sql: string;
-}
-export interface PlanInput {
-  database: string;
-  existing: ExistingRole[];
-  migratorPassword?: string | undefined;
-  runtimePassword?: string | undefined;
-  rotatePasswords?: boolean;
-}
-
-const MIN_PASSWORD = 16;
-
-/** A string literal as Postgres reads it with standard_conforming_strings on or off (libpq's rule: E'' if a backslash). */
-export function quoteLiteral(value: string): string {
-  if (value.includes("\0")) throw new Error("value contains a NUL byte");
-  const body = value.replace(/'/g, "''");
-  return value.includes("\\") ? `E'${body.replace(/\\/g, "\\\\")}'` : `'${body}'`;
-}
-
-export function quoteIdent(name: string): string {
-  if (name.includes("\0")) throw new Error("identifier contains a NUL byte");
-  return `"${name.replace(/"/g, '""')}"`;
-}
-
-function passwordFor(role: "app_migrator" | "app_runtime", value: string | undefined): string {
-  const variable = role === "app_migrator" ? "APP_MIGRATOR_PASSWORD" : "APP_RUNTIME_PASSWORD";
-  if (!value || value.length < MIN_PASSWORD)
-    throw new Error(`${variable} must be set to at least ${MIN_PASSWORD} characters`);
-  return quoteLiteral(value);
-}
-
-/** The statements that bring a database to the state docker/postgres-init/10-roles.sql creates locally. */
-export function planBootstrap(input: PlanInput): Step[] {
-  const db = quoteIdent(input.database);
-  const steps: Step[] = [];
-
-  for (const [role, password] of [
-    ["app_migrator", input.migratorPassword],
-    ["app_runtime", input.runtimePassword],
-  ] as const) {
-    const found = input.existing.find((r) => r.rolname === role);
-    if (!found) {
-      steps.push({
-        label: `create role ${role}`,
-        sql: `CREATE ROLE ${role} LOGIN PASSWORD ${passwordFor(role, password)} NOBYPASSRLS`,
-      });
-      continue;
-    }
-    if (!found.rolcanlogin || found.rolbypassrls || found.rolsuper)
-      steps.push({ label: `fix attributes of ${role}`, sql: `ALTER ROLE ${role} LOGIN NOBYPASSRLS NOSUPERUSER` });
-    if (input.rotatePasswords)
-      steps.push({
-        label: `rotate password of ${role}`,
-        sql: `ALTER ROLE ${role} PASSWORD ${passwordFor(role, password)}`,
-      });
-  }
-
-  steps.push(
-    // The migrator owns the database, and so (Postgres 15+) the public schema.
-    { label: "database owner is app_migrator", sql: `ALTER DATABASE ${db} OWNER TO app_migrator` },
-    { label: "app_runtime can use schema public", sql: "GRANT USAGE ON SCHEMA public TO app_runtime" },
-    {
-      label: "default table privileges for app_runtime",
-      sql: "ALTER DEFAULT PRIVILEGES FOR ROLE app_migrator IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_runtime",
-    },
-    {
-      label: "default sequence privileges for app_runtime",
-      sql: "ALTER DEFAULT PRIVILEGES FOR ROLE app_migrator IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO app_runtime",
-    },
-    // Temp tables outlive a transaction on a pooled connection; nobody gets to create them.
-    { label: "no temp tables", sql: `REVOKE TEMPORARY ON DATABASE ${db} FROM PUBLIC` },
-    // pgvector is not a trusted extension, so the admin creates it; migrations only use it.
-    { label: "extension vector", sql: "CREATE EXTENSION IF NOT EXISTS vector" },
-  );
-  return steps;
-}
+// Kept importable from here for this script's tests; the planner itself lives in @doc-chat/db.
+export { planBootstrap, quoteIdent, quoteLiteral, type ExistingRole, type PlanInput, type Step } from "@doc-chat/db";
 
 async function main(): Promise<void> {
   const url = process.env.ADMIN_DATABASE_URL;

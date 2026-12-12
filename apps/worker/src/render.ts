@@ -1,0 +1,138 @@
+// The one-process entry for hosts that run a single service (Render's free plan): the website, the API and the ingest
+// worker share one Node process, one pool, one Redis client, one S3 client, one spend guard, one tracer and one pg-boss.
+// compose keeps the separate entries (apps/api/src/server.ts, ./main.ts).
+//
+// Boot order, every time:
+//   1. ensureRoles   the two database roles and their grants, passwords from ROLE_PASSWORD_SEED (needs the admin URL)
+//   2. migrate       as app_migrator
+//   3. assertRuntimeRoleIsolated   refuse to serve if app_runtime could skip row-level security
+//   4. the worker (pg-boss as the migrator role), then the API with the worker's enqueue, then listen on PORT
+import { pathToFileURL } from "node:url";
+import { createApp } from "@doc-chat/api/app";
+import { createS3Store } from "@doc-chat/api/object-store";
+import { BACKGROUND_RETRY, createProviders, createSpendGuard, createTracer } from "@doc-chat/ai";
+import { assertRuntimeRoleIsolated, createPool, ensureRoles, migrate } from "@doc-chat/db";
+import { Redis } from "ioredis";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { pino, type Logger } from "pino";
+import { startWorker } from "./boss.js";
+import { pgCode } from "./errors.js";
+import { renderConfig, RenderConfigError, type RenderConfig } from "./render-config.js";
+
+export type RunningRender = { port: number; stop(): Promise<void> };
+
+export async function startRender(config: RenderConfig, log: Logger): Promise<RunningRender> {
+  const closers: Array<() => Promise<unknown>> = [];
+  const closeAll = async (): Promise<void> => {
+    for (const close of closers.reverse()) await close();
+    closers.length = 0;
+  };
+  try {
+    const urls = await ensureRoles(config.adminUrl, config.seed);
+    log.info("database roles ready");
+    await migrate(urls.migratorUrl);
+    log.info("migrations applied");
+    await assertRuntimeRoleIsolated(urls.runtimeUrl);
+
+    const api = config.apiConfig(urls);
+    const pool = createPool(urls.runtimeUrl);
+    closers.push(() => pool.end());
+    // An idle client dying (database restart) emits "error" on the pool; unhandled, it would crash the process.
+    pool.on("error", (error) => log.error({ errName: error.name, errCode: pgCode(error) }, "database pool error"));
+    const redis = new Redis(api.REDIS_URL);
+    closers.push(() => redis.quit());
+    const tracer = createTracer(process.env, { onError: (errName) => log.warn({ errName }, "tracing error") });
+    closers.push(() => tracer.shutdown());
+    const store = createS3Store(api);
+    const spend = createSpendGuard(redis);
+
+    const worker = await startWorker({
+      migratorUrl: urls.migratorUrl,
+      log: (event, fields) => log.info(fields, event),
+      deps: {
+        pool,
+        store,
+        // Nobody is waiting on an ingest: honour the provider's retryDelay, as the separate worker does.
+        ai: (onUsage) => createProviders(api, onUsage, BACKGROUND_RETRY),
+        tier: api.GEMINI_TIER,
+        spend,
+        tracer,
+      },
+    });
+    closers.push(() => worker.stop());
+
+    const app = createApp(
+      {
+        pool,
+        redis,
+        enqueue: worker.enqueue,
+        store,
+        ai: (onUsage) => createProviders(api, onUsage),
+        spend,
+        config: api,
+        tracer,
+      },
+      log,
+      { staticDir: config.staticDir },
+    );
+    const server = await new Promise<Server>((resolve, reject) => {
+      const s = app.listen(config.port, () => resolve(s));
+      s.once("error", reject);
+    });
+    closers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    // As in apps/api/src/server.ts: a whole request within 120 s, the headers within 30 s.
+    server.requestTimeout = 120_000;
+    server.headersTimeout = 30_000;
+    const port = (server.address() as AddressInfo).port;
+    log.info({ port }, "listening");
+    return { port, stop: closeAll };
+  } catch (error) {
+    await closeAll().catch(() => {});
+    throw error;
+  }
+}
+
+async function main(): Promise<void> {
+  let config: RenderConfig;
+  try {
+    config = renderConfig(process.env);
+  } catch (error) {
+    console.error(error instanceof RenderConfigError ? error.message : "Invalid environment");
+    process.exit(1);
+  }
+  const log = pino({ level: config.logLevel });
+  let running: RunningRender;
+  try {
+    running = await startRender(config, log);
+  } catch (error) {
+    // The message can carry connection details or SQL text; only our own RoleBootstrapError messages are safe to print.
+    const e = error as { name?: unknown; code?: unknown; message?: unknown };
+    const safe = e.name === "RoleBootstrapError" && typeof e.message === "string" ? e.message : "";
+    log.error(
+      { errName: String(e.name), errCode: typeof e.code === "string" ? e.code : undefined },
+      `boot failed ${safe}`.trim(),
+    );
+    process.exit(1);
+  }
+  let closing = false;
+  const shutdown = async (): Promise<void> => {
+    if (closing) return;
+    closing = true;
+    log.info("shutting down");
+    await running.stop();
+  };
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    process.on(signal, () => {
+      shutdown().then(
+        () => process.exit(0),
+        (error: unknown) => {
+          log.error({ errName: error instanceof Error ? error.name : "unknown" }, "shutdown failed");
+          process.exit(1);
+        },
+      );
+    });
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

@@ -10,6 +10,7 @@
     "bootstrap-roles": "node --import tsx bootstrap-hosted-roles.ts"
   },
   "dependencies": {
+    "@doc-chat/db": "workspace:*",
     "pg": "8.23.1",
     "tsx": "4.23.15"
   },

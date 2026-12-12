@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cspFor, securityHeaders } from "../lib/security-headers";
+import { cspFor, securityHeaders } from "../src/security-headers.js";
 
 const directive = (csp: string, name: string): string[] =>
   csp

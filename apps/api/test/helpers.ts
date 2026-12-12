@@ -35,8 +35,11 @@ export const testConfig = (over: Partial<ApiConfig> = {}): ApiConfig => ({
  * The app on the test database and Redis, with the memory store and fake AI. `o` overrides any dependency
  * (e.g. `ai`, `store`, `upload`); logging goes nowhere unless `o.log` is given. Call close() in afterAll.
  */
-export function buildTestApp(over: Partial<ApiConfig> = {}, o: Partial<AppDeps> & { log?: Logger } = {}) {
-  const { log, ...deps } = o;
+export function buildTestApp(
+  over: Partial<ApiConfig> = {},
+  o: Partial<AppDeps> & { log?: Logger; staticDir?: string } = {},
+) {
+  const { log, staticDir, ...deps } = o;
   const pool = createPool(inject("runtimeUrl"), 5);
   const redis = new Redis(inject("redisUrl"));
   const app = createApp(
@@ -51,6 +54,7 @@ export function buildTestApp(over: Partial<ApiConfig> = {}, o: Partial<AppDeps> 
       ...deps,
     },
     log ?? pino({ level: "silent" }),
+    staticDir ? { staticDir } : undefined,
   );
   // Tests make hundreds of users from one machine; without this they would all share one client IP and hit the
   // per-IP limits. A request that names no client IP (X-Real-IP) gets a fresh one.

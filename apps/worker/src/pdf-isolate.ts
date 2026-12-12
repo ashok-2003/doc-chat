@@ -29,7 +29,7 @@ import {
   type PageRoute,
   type TextLayerPage,
 } from "@doc-chat/rag";
-import { LIMITS } from "@doc-chat/shared";
+import { LIMITS, positiveIntFromEnv } from "@doc-chat/shared";
 import { ValidationError } from "./errors.js";
 
 export type PdfLimits = {
@@ -40,7 +40,13 @@ export type PdfLimits = {
   /** Heap cap of the thread (old generation), in MB. */
   heapMb: number;
 };
-export const DEFAULT_PDF_LIMITS: PdfLimits = { extractMs: 120_000, renderMs: 30_000, heapMb: 512 };
+/** The defaults, with the thread's heap cap from PDF_HEAP_MB (a small host needs less than 512). */
+export const pdfLimitsFromEnv = (env: NodeJS.ProcessEnv): PdfLimits => ({
+  extractMs: 120_000,
+  renderMs: 30_000,
+  heapMb: positiveIntFromEnv(env.PDF_HEAP_MB, 512),
+});
+export const DEFAULT_PDF_LIMITS: PdfLimits = pdfLimitsFromEnv(process.env);
 
 /** The thread ran out of time or memory, or died: the file is too much for the worker, and a retry would only repeat it. */
 export class IsolationError extends Error {

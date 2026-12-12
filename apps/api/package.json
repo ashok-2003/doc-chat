@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./app": "./src/app.ts",
     "./ask": "./src/chat/ask.ts",
+    "./config": "./src/config.ts",
     "./env": "./src/env.ts",
     "./object-store": "./src/object-store.ts"
   },

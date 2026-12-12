@@ -2,6 +2,7 @@
 // supervision and maintenance pg-boss runs (expiring and retrying jobs, deleting old ones) can run its DDL. All user data
 // goes through the runtime pool with withUser.
 import { createEnqueue, type Enqueue } from "@doc-chat/db";
+import { positiveIntFromEnv } from "@doc-chat/shared";
 import { PgBoss } from "pg-boss";
 import { z } from "zod";
 import { GENERIC_FAILURE, pgCode } from "./errors.js";
@@ -22,6 +23,10 @@ const errorFields = (error: unknown): Record<string, string | undefined> => ({
   errName: error instanceof Error ? error.name : "unknown",
   errCode: pgCode(error),
 });
+
+/** How many ingests one worker runs at once: INGEST_CONCURRENCY, or 2. */
+export const ingestConcurrency = (env: NodeJS.ProcessEnv = process.env): number =>
+  positiveIntFromEnv(env.INGEST_CONCURRENCY, 2);
 
 export async function startWorker(opts: {
   migratorUrl: string;
@@ -47,36 +52,40 @@ export async function startWorker(opts: {
   });
   await boss.updateQueue("purge-files", { retryLimit: 5, retryDelay: 30, retryBackoff: true });
 
-  await boss.work("ingest", { batchSize: 1, localConcurrency: 2, includeMetadata: true }, async ([job]) => {
-    if (!job) return;
-    const parsed = IngestData.safeParse(job.data);
-    if (!parsed.success) {
-      log("ingest_bad_job", { jobId: job.id }); // retrying a job that has no usable ids would not help
-      return;
-    }
-    const data = parsed.data;
-    const started = Date.now();
-    try {
-      const outcome = await ingestVersion(deps, data);
-      log("ingest_finished", { jobId: job.id, versionId: data.versionId, outcome, ms: Date.now() - started });
-    } catch (error) {
-      if (job.retryCount < job.retryLimit) {
-        log("ingest_retry", {
-          jobId: job.id,
-          versionId: data.versionId,
-          attempt: job.retryCount + 1,
-          ...errorFields(error),
-        });
-        // pg-boss stores the thrown error (message, stack and any enumerable fields) in pgboss.job.output, outside row-level
-        // security and past the document's deletion. A database error carries the query's parameters, which hold document
-        // text: only the Postgres code (or the error's name) goes on to the queue. The log line above has the same two fields.
-        // eslint-disable-next-line preserve-caught-error -- a cause would be stored in the job output with its text
-        throw new Error(pgCode(error) ?? (error instanceof Error ? error.name : "UnknownError"));
+  await boss.work(
+    "ingest",
+    { batchSize: 1, localConcurrency: ingestConcurrency(), includeMetadata: true },
+    async ([job]) => {
+      if (!job) return;
+      const parsed = IngestData.safeParse(job.data);
+      if (!parsed.success) {
+        log("ingest_bad_job", { jobId: job.id }); // retrying a job that has no usable ids would not help
+        return;
       }
-      const outcome = await failVersion(deps, data, GENERIC_FAILURE);
-      log("ingest_gave_up", { jobId: job.id, versionId: data.versionId, outcome, ...errorFields(error) });
-    }
-  });
+      const data = parsed.data;
+      const started = Date.now();
+      try {
+        const outcome = await ingestVersion(deps, data);
+        log("ingest_finished", { jobId: job.id, versionId: data.versionId, outcome, ms: Date.now() - started });
+      } catch (error) {
+        if (job.retryCount < job.retryLimit) {
+          log("ingest_retry", {
+            jobId: job.id,
+            versionId: data.versionId,
+            attempt: job.retryCount + 1,
+            ...errorFields(error),
+          });
+          // pg-boss stores the thrown error (message, stack and any enumerable fields) in pgboss.job.output, outside row-level
+          // security and past the document's deletion. A database error carries the query's parameters, which hold document
+          // text: only the Postgres code (or the error's name) goes on to the queue. The log line above has the same two fields.
+          // eslint-disable-next-line preserve-caught-error -- a cause would be stored in the job output with its text
+          throw new Error(pgCode(error) ?? (error instanceof Error ? error.name : "UnknownError"));
+        }
+        const outcome = await failVersion(deps, data, GENERIC_FAILURE);
+        log("ingest_gave_up", { jobId: job.id, versionId: data.versionId, outcome, ...errorFields(error) });
+      }
+    },
+  );
 
   // The sweeper: a schedule (run by one worker at a time) sends a job, and any worker handles it.
   await boss.createQueue(SWEEP_QUEUE);

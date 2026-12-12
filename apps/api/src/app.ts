@@ -12,9 +12,19 @@ import { documentsRouter, versionsRouter } from "./routes/documents.js";
 import { healthRouter } from "./routes/health.js";
 import { meRouter } from "./routes/me.js";
 import { sourceRouter } from "./routes/source.js";
+import { staticSite } from "./static-site.js";
 import { usageRouter } from "./routes/usage.js";
 
-export function createApp(deps: AppDeps, log = pino({ level: process.env.LOG_LEVEL ?? "info" })): express.Express {
+export type AppOptions = {
+  /** The website's static export. When set, it is served at / after every /api route (one-process deploy). */
+  staticDir?: string;
+};
+
+export function createApp(
+  deps: AppDeps,
+  log = pino({ level: process.env.LOG_LEVEL ?? "info" }),
+  opts: AppOptions = {},
+): express.Express {
   const { config } = deps;
   const app = express();
   // trust proxy stays off: X-Forwarded-For is client-controlled. The client IP comes from clientIp() (see client-ip.ts).
@@ -44,6 +54,13 @@ export function createApp(deps: AppDeps, log = pino({ level: process.env.LOG_LEV
   // Documents put requireUser on each exact route, so an unknown subpath under /api/documents mints no user.
   app.use("/api/versions", versionsRouter(deps, requireUser, log));
   app.use("/api/documents", documentsRouter(deps, chain(requireUser, onlyWhen(isUpload, limits.upload)), log));
+
+  // /api is closed by its own 404 so an unknown API path is JSON, never the page.
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ code: "not_found", message: ERROR_MESSAGES.not_found });
+  });
+  if (opts.staticDir)
+    app.use(staticSite(opts.staticDir, { objectStore: config.S3_PUBLIC_ENDPOINT || config.S3_ENDPOINT }));
 
   app.use((_req, res) => {
     res.status(404).json({ code: "not_found", message: ERROR_MESSAGES.not_found });
