@@ -1,6 +1,6 @@
 // The two database roles the app runs as, and the SQL that brings a database to the state docker/postgres-init/10-roles.sql
-// creates locally. One copy of the grant list: scripts/bootstrap-hosted-roles.ts (a hosted database, by hand) and the
-// one-process server (ensureRoles, at every boot) both use planBootstrap.
+// creates locally. One copy of the grant list: the one-process server (ensureRoles, at every boot, on a hosted database)
+// and the tests both use planBootstrap.
 import { createHmac } from "node:crypto";
 import pg from "pg";
 

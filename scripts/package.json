@@ -6,8 +6,7 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test": "vitest run",
-    "bootstrap-roles": "node --import tsx bootstrap-hosted-roles.ts"
+    "test": "vitest run --passWithNoTests"
   },
   "dependencies": {
     "@doc-chat/db": "workspace:*",
