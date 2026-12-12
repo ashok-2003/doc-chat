@@ -1,6 +1,9 @@
 # One recipe for the four runnable pieces: api, worker, web and migrate. Workspace packages ship TypeScript source,
 # so the api and worker run under tsx exactly as in development; only the web app has a build step.
 # Build one with: docker build --target api|worker|web|migrate .
+# Railway cannot pick a target, so the last stage, "deploy", is an alias for the one named by DEPLOY_TARGET (a service
+# variable there; Railway passes service variables as build arguments). Compose names its targets and never builds it.
+ARG DEPLOY_TARGET=web
 
 FROM node:24-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS base
 ENV PNPM_HOME=/pnpm CI=true
@@ -67,3 +70,6 @@ USER node
 WORKDIR /repo/apps/web
 EXPOSE 3000
 CMD ["pnpm", "exec", "next", "start", "--port", "3000", "--hostname", "0.0.0.0"]
+
+# ---- deploy: whichever of api, worker or web DEPLOY_TARGET names (Railway builds this stage) ----
+FROM ${DEPLOY_TARGET} AS deploy
