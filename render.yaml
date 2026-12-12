@@ -32,6 +32,10 @@ services:
         value: "1"
       - key: DB_POOL_MAX
         value: "5"
+      # Render's edge is Cloudflare, which puts the real client address in this header; without it every visitor would
+      # share one rate-limit key (the edge proxy's address).
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
       - key: S3_BUCKET
         value: doc-chat-files
       - key: S3_REGION

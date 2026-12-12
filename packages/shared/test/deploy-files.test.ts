@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const read = (f: string) => readFileSync(resolve(root, f), "utf8");
 
-describe("deploy files (I4)", () => {
+describe("deploy files", () => {
   const dockerfile = read("Dockerfile");
   const stage = (name: string) => {
     const m = new RegExp(`^FROM base AS ${name}\\n([\\s\\S]*?)(?=^FROM )`, "m").exec(dockerfile);
@@ -40,6 +40,9 @@ describe("deploy files (I4)", () => {
     for (const [, value] of blueprint.matchAll(/^ {8}value: (.*)$/gm)) {
       expect(value).toMatch(/^[\w".-]{1,20}$/);
     }
+  });
+  it("render.yaml reads the client address from Cloudflare's header, so rate limits key on the visitor", () => {
+    expect(read("render.yaml")).toMatch(/- key: CLIENT_IP_HEADER\n {8}value: cf-connecting-ip\n/);
   });
   it("compose runs the local stack in development, so the fake AI provider and plain-HTTP cookies work", () => {
     expect(read("docker-compose.yml")).toMatch(/x-app-env: &app-env\n(?: {2}.*\n)*? {2}NODE_ENV: development\n/);
