@@ -27,8 +27,9 @@ nowhere else, never into git.
 - **Docker build.** Render builds the Dockerfile without a target, so its final stage is an alias for `DEPLOY_TARGET`,
   whose default is `render`; `render.yaml` also sets it, and Render passes service variables as build arguments
   ([Docker on Render](https://render.com/docs/docker)). Compose names its own targets and is unaffected.
-- **Memory knobs** (`render.yaml`): `NODE_HEAP_MB=192` (the process heap), `PDF_HEAP_MB=160` (the PDF parser thread's
-  heap), `INGEST_CONCURRENCY=1`, `DB_POOL_MAX=5`. They were set without a local 512 MB measurement, to deploy sooner; watch
+- **Memory knobs** (`render.yaml`): `NODE_HEAP_MB=192` (the process heap), `PDF_HEAP_MB=160` (the parser thread's heap,
+  for PDF, DOCX, TXT and MD), `INSPECT_HEAP_MB=128` and `INSPECT_CONCURRENCY=1` (the upload-inspection thread),
+  `INGEST_CONCURRENCY=1`, `DB_POOL_MAX=5`. They were set without a local 512 MB measurement, to deploy sooner; watch
   the service's Metrics tab during the first ingests and lower them, or the file limits, if memory nears 512 MB.
 - **The $5/day AI budget is not an environment variable.** It is fixed in code (`packages/shared/src/limits.ts`,
   `LIMITS.budget`), enforced by `packages/ai/src/spend-guard.ts`. Also set a spend cap in the Google AI Studio and Voyage
@@ -130,10 +131,14 @@ limit for your IP.
 
 1. **`AI_PROVIDER=gemini` in production.** No "Invalid or missing environment variables" in the logs. The image refuses
    `AI_PROVIDER=fake` when `NODE_ENV=production` (unit-tested).
-2. **Client IP (`CLIENT_IP_HEADER`, unset for now).** Render does not document which header carries the client IP or
-   whether its edge overwrites a client-sent one. Unset, the API keys its per-IP limits by the socket address, which is
-   Render's proxy for every visitor, so all visitors share one 20-new-visitors-per-hour bucket. Probe before setting it:
-   1. Set `CLIENT_IP_HEADER` to a candidate (`cf-connecting-ip`, `true-client-ip` or `x-real-ip`) and redeploy.
+2. **Client IP (`CLIENT_IP_HEADER=true-client-ip`).** Render does not document which header carries the client IP.
+   Unset, the API keys its per-IP limits by the socket address, which is Render's proxy for every visitor, so all
+   visitors share one 20-new-visitors-per-hour bucket. Probed on 2026-12-13: the Cloudflare edge answers a client-sent
+   `CF-Connecting-IP` with error 1000 and does not pass its own on, so `cf-connecting-ip` fell back to the shared socket
+   key; `true-client-ip` arrives, and forged values are replaced (24 requests with 24 forged values counted against one
+   real address; the 429's `Retry-After` showed a new window, not the shared one). Re-run the probe after any platform
+   change:
+   1. Set `CLIENT_IP_HEADER` to the candidate and redeploy.
    2. From a fresh cookie jar send forged values and check they are ignored:
       `curl -sS -o /dev/null -H 'CF-Connecting-IP: 203.0.113.7' -H 'True-Client-IP: 203.0.113.7' -H 'X-Real-IP: 203.0.113.7' -H 'X-Forwarded-For: 203.0.113.8' https://<service>.onrender.com/api/documents`
       Without Key Value access, use the behaviour test: 22 cookie-less requests, each with a different forged value of the

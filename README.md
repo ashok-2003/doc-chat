@@ -149,8 +149,10 @@ The live site runs on a $0 budget. Each point below is a cost of that choice.
 - **One process instead of three services.** The free plan has no background workers and free services can't receive
   private-network traffic. The cost: an ingest competes with requests for the same 0.1 CPU and 512 MB, and nothing
   scales independently.
-- **Memory limits set without a full measurement.** `NODE_HEAP_MB=192`, `PDF_HEAP_MB=160`, `INGEST_CONCURRENCY=1`,
-  `DB_POOL_MAX=5`, chosen conservatively to ship sooner. A local boot under `--memory=512m --cpus=0.1` was healthy in
+- **Memory limits set without a full measurement.** `NODE_HEAP_MB=192`, `PDF_HEAP_MB=160` (the parser thread, used for
+  every file type), `INSPECT_HEAP_MB=128` and `INSPECT_CONCURRENCY=1` (upload checks), `INGEST_CONCURRENCY=1`,
+  `DB_POOL_MAX=5`, chosen conservatively to ship sooner. A file that outgrows its thread fails on its own; the process
+  keeps serving. A local boot under `--memory=512m --cpus=0.1` was healthy in
   about 57 s and used 156 MiB idle. Memory during a large ingest has not been measured.
 - **Free Gemini tier (`GEMINI_TIER=free`).** Flash-Lite writes answers and reads hard pages, because Flash on the free tier
   allowed 20 requests a day and took 11 to 35 s to a first token. Flash-Lite allows 500 requests a day; when a daily
@@ -158,8 +160,10 @@ The live site runs on a $0 budget. Each point below is a cost of that choice.
   may use submitted content to improve its products, and the UI shows a notice. Voyage runs on free tokens.
 - **Key Value (Redis) keeps nothing across restarts.** Rate-limit windows, the answer cache and the day's spend counters
   restart at zero.
-- **`CLIENT_IP_HEADER` is unset.** Render doesn't document which header carries the client IP or whether its edge
-  overwrites a client-sent one, so all visitors share one 20-new-visitors-per-hour bucket. Safe, but strict.
+- **Client IP from `True-Client-IP`.** Render doesn't document which header carries the client IP, so it was probed on
+  the live site. Render's Cloudflare edge rejects a client-sent `CF-Connecting-IP` (error 1000) and doesn't pass its own
+  on. `True-Client-IP` does arrive, and a forged one is replaced: 24 requests with 24 different forged values all counted
+  against one real address. Per-IP limits are therefore per visitor.
 - **Separate R2 bucket** (`doc-chat-files`, private, signed URLs, CORS only for the app origin) with a token scoped to
   that bucket only.
 
@@ -340,11 +344,12 @@ From the design:
 
 From the free deploy:
 
-- **Not yet verified live:** a real upload and answer (the daily Gemini quota was used up by an eval run), the client-IP
-  header probe, memory during a big ingest, and the e2e smoke test against the live URL. What is verified: health check,
-  the site served with a content security policy, JSON 404s from the API, a `Secure` `HttpOnly` visitor cookie, and the
-  document list (database and Redis connected).
-- **The 512 MB / 0.1 CPU service may run out of memory** on a large PDF; the memory knobs are untested at that size.
+- **Not yet verified live:** a real upload and answer (the daily Gemini quota was used up by an eval run), memory during
+  a big ingest, and the e2e smoke test against the live URL. What is verified: health check, the site served with a
+  content security policy and HSTS, JSON 404s from the API, a `Secure` `HttpOnly` visitor cookie, the document list
+  (database and Redis connected), and per-visitor rate limiting.
+- **The 512 MB / 0.1 CPU service is tight.** Parsing runs in heap-capped threads, so a huge file fails on its own, but
+  memory under the largest real PDFs hasn't been measured.
 - **The database disappears around 2027-01-11** with no backups.
 - **A shared daily AI quota.** One heavy day of use pauses ingests and questions for everyone until 08:00 UTC.
 - **Deploy hiccups already hit:** the Blueprint form did not keep the typed secret values, so the first two boots stopped
@@ -360,8 +365,7 @@ From the free deploy:
 2. **Move off the free tier for real use.** Paid Gemini (Flash for answers, no training on data), the Voyage zero-retention
    opt-out, a paid always-on instance with the worker as its own service (the code already supports it; compose runs it
    that way), and a database that doesn't expire, with backups.
-3. **Client IP.** Probe the edge's headers using the steps in `docs/deploy.md` section 6, set `CLIENT_IP_HEADER`, and add
-   a Cloudflare edge rate limit with a custom domain.
+3. **Edge rate limit.** Move to a custom domain and add a Cloudflare rate-limit rule in front of the app's own limits.
 4. **Real accounts** instead of the per-browser cookie, so clearing cookies no longer orphans a visitor's documents.
 5. **Memory.** Measure under the largest PDFs on 512 MB and tune; move to a streaming PDF parse.
 6. **Langfuse tracing in production.** It is already wired and stays off without keys.
