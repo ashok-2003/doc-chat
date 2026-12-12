@@ -26,7 +26,7 @@ TypeScript RAG web app: upload documents, ask questions, get answers with verifi
   `set_config('app.user_id', $1, true)` inside a transaction (`withUser`).
 - Document text, quotes, questions and answers never go to Redis (use SHA-256 keys), logs, Langfuse spans or pg-boss job data
   (ids only).
-- AI: Gemini paid tier only, through `packages/ai` ports; page reading at temperature 0; every call writes an `ai_usage` row
+- AI: Gemini paid tier by default (`GEMINI_TIER=free` runs the live demo on the free tier), through `packages/ai` ports; page reading at temperature 0; every call writes an `ai_usage` row
   and passes the spend guard.
 - API errors are `{ code, message, retryAfterSeconds? }`; every limit answers 429 with `Retry-After`; messages are plain
   sentences for non-technical readers.
