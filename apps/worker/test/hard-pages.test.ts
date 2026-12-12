@@ -110,15 +110,21 @@ describe("hard pages", () => {
     expect((await version(env, u, v.versionId))?.stats.hiddenTextPages).toContain(1);
   });
 
-  it("gives a hidden-text page no text when the AI page quota is used up, and still finishes the document", async () => {
+  it("pauses when the AI page quota is used up on a hidden-text page, and the version is partly searchable", async () => {
     const u = await newUser(env);
     const v = await upload(env, u, { name: "hidden.pdf", bytes: await readFixture("hidden.pdf") });
     // page 1 holds the hidden text and is the first read asked for; the quota is gone for it only
     const takeAiPages = vi.fn(async () => 1).mockResolvedValueOnce(0);
     const { deps, readerSpy } = makeDeps(env, { spend: { takeAiPages } });
-    expect(await ingestVersion(deps, v)).toBe("done");
+    expect(await ingestVersion(deps, v)).toBe("paused");
     expect(readerSpy.pages).not.toContain(1);
     for (const c of await chunkTexts(u)) expect(c).not.toMatch(/INJECT/);
+    const row = await version(env, u, v.versionId);
+    expect(row?.status).toBe("waiting_budget");
+    // every hidden-text page is left unread once the quota is gone, and none of them adds text
+    expect(row?.stats.unreadHiddenPages).toEqual(row?.stats.hiddenTextPages);
+    expect(row?.stats.unreadHiddenPages).toContain(1);
+    expect(row?.stats.partial).toMatchObject({ totalPages: expect.any(Number) });
   });
 
   it("pauses when the AI page quota runs out on a scanned page, keeping the pages read so far", async () => {
@@ -201,13 +207,17 @@ describe("hard pages", () => {
     expect((await chunkTexts(u)).join("\n")).toContain("Steel bolts");
   });
 
-  it("records hidden-text pages that could not be read", async () => {
+  it("records hidden-text pages that could not be read, and resumes them", async () => {
     const u = await newUser(env);
     const v = await upload(env, u, { name: "hidden.pdf", bytes: await readFixture("hidden.pdf") });
     const takeAiPages = vi.fn(async () => 1).mockResolvedValueOnce(0);
     const { deps } = makeDeps(env, { spend: { takeAiPages } });
-    expect(await ingestVersion(deps, v)).toBe("done");
-    expect((await version(env, u, v.versionId))?.stats.unreadHiddenPages).toEqual([1]);
+    expect(await ingestVersion(deps, v)).toBe("paused");
+    expect((await version(env, u, v.versionId))?.stats.unreadHiddenPages).toContain(1);
+    const again = makeDeps(env);
+    expect(await ingestVersion(again.deps, v)).toBe("done");
+    expect(again.readerSpy.pages).toContain(1);
+    expect((await version(env, u, v.versionId))?.stats.unreadHiddenPages).toBeUndefined();
   });
 
   it("settles the reading pool after every page read", async () => {
@@ -233,5 +243,39 @@ describe("hard pages", () => {
     const row = await version(env, u, v.versionId);
     expect(row?.stats.lowConfidencePages).toEqual([4]);
     expect((await chunkTexts(u)).join("\n")).toContain("Steel bolts");
+  });
+
+  it("rethrows a provider error on a page without a usable text layer, so the queue retries it; read pages stay cached", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "hard.pdf", bytes: await readFixture("hard.pdf") });
+    let calls = 0;
+    const { deps } = makeDeps(env, {
+      readPage: async ({ pageNo, textLayer }) => {
+        calls++;
+        if (pageNo === 3) throw new Error("503 from the provider"); // garbled: no text layer to fall back to
+        return textLayer || "A scan.";
+      },
+    });
+    await expect(ingestVersion(deps, v)).rejects.toThrow("503 from the provider");
+    const row = await version(env, u, v.versionId);
+    expect(row?.status).not.toBe("ready"); // never live with page 3 silently empty
+    expect(row?.stats.lowConfidencePages).toBeUndefined();
+    // the retry reads only what was not cached
+    const retry = makeDeps(env);
+    expect(await ingestVersion(retry.deps, v)).toBe("done");
+    expect(retry.readerSpy.pages).toEqual([3, 4, 5]); // page 2 was read and cached before the error
+    expect(calls).toBeGreaterThan(1);
+  });
+
+  it("a provider error on a hidden-text page is rethrown, never degraded to its hidden text layer", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "hidden.pdf", bytes: await readFixture("hidden.pdf") });
+    const { deps } = makeDeps(env, {
+      readPage: async () => {
+        throw new Error("503 from the provider");
+      },
+    });
+    await expect(ingestVersion(deps, v)).rejects.toThrow("503 from the provider");
+    expect((await version(env, u, v.versionId))?.status).not.toBe("ready");
   });
 });

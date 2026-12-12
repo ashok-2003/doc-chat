@@ -239,6 +239,57 @@ describe("reading budget", () => {
     expect((await version(env, u, v2.versionId))?.status).toBe("ready");
   });
 
+  it("an OCR'd scan (invisible-text pages) with an exhausted budget pauses and is reported as partly searchable", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "ocr.pdf", bytes: await readFixture("scan-hidden-ocr.pdf") });
+    const never = makeDeps(env, { spend: { takeAiPages: async () => 0 } });
+    expect(await ingestVersion(never.deps, v)).toBe("paused");
+    expect(never.readerSpy.pages).toEqual([]);
+    const row = await version(env, u, v.versionId);
+    expect(row?.status).toBe("waiting_budget");
+    expect(row?.error).toBeNull();
+    expect(row?.stats.unreadHiddenPages).toEqual([1]);
+    expect(row?.stats.partial).toEqual({ searchablePages: 0, totalPages: 1 });
+    expect(await resumeJobs(v.versionId)).toHaveLength(1);
+    // the reading pool running out is handled the same way
+    const w = await upload(env, await newUser(env), {
+      name: "ocr2.pdf",
+      bytes: await readFixture("scan-hidden-ocr.pdf"),
+    });
+    const dry = makeDeps(env, {
+      spend: {
+        reserve: async () => {
+          throw new BudgetExhaustedError("reading", new Date("2030-01-01T00:00:00Z"));
+        },
+      },
+    });
+    expect(await ingestVersion(dry.deps, w)).toBe("paused");
+    expect((await version(env, w.userId, w.versionId))?.status).toBe("waiting_budget");
+    // and on the resume the page is read, and the file is done
+    const resumed = makeDeps(env, { readPage: async () => "The invoice total is 120 rupees." });
+    expect(await ingestVersion(resumed.deps, v)).toBe("done");
+    expect((await version(env, u, v.versionId))?.stats.partial).toBeUndefined();
+  });
+
+  it("a hidden-text page refused on a new version of a document keeps the old version answering", async () => {
+    const u = await newUser(env);
+    const v1 = await upload(env, u, {
+      name: "terms.md",
+      bytes: textFile("# Terms\n\nThe old version says payment is due in 30 days.\n"),
+    });
+    expect(await ingestVersion(makeDeps(env).deps, v1)).toBe("done");
+    const v2 = await upload(env, u, {
+      name: "terms-v2.pdf",
+      bytes: await readFixture("scan-hidden-ocr.pdf"),
+      documentId: v1.documentId,
+    });
+    const never = makeDeps(env, { spend: { takeAiPages: async () => 0 } });
+    expect(await ingestVersion(never.deps, v2)).toBe("paused");
+    expect((await version(env, u, v2.versionId))?.stats.partial).toBeUndefined();
+    expect((await state(u, v2.versionId, v2.documentId)).active).toBe(v1.versionId);
+    expect((await version(env, u, v1.versionId))?.status).toBe("ready");
+  });
+
   it("re-reads hidden-text pages it could not read when it resumes, and never caches them as empty", async () => {
     const { PDFDocument } = await import("@cantoo/pdf-lib");
     const merged = await PDFDocument.create({ updateMetadata: false });
@@ -342,6 +393,54 @@ describe("sweeper", () => {
     expect(await liveJobs(v.versionId)).toBe(1);
     await sweepStuckIngests(env, later); // a job is queued now: not sent again
     expect(await liveJobs(v.versionId)).toBe(1);
+  });
+
+  it("fails a version that was re-sent twice and is stuck again, and queues its file for purging", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "poison.md", bytes: textFile("# One\n\nAlpha beta gamma.\n") });
+    for (const sweep of [1, 2]) {
+      await endJob(v.versionId, "2 hours");
+      expect(await sweepStuckIngests(env)).toBe(1);
+      expect((await version(env, u, v.versionId))?.stats.resends).toBe(sweep);
+    }
+    await endJob(v.versionId, "2 hours"); // the poison job died a third time
+    expect(await sweepStuckIngests(env)).toBe(0); // nothing is sent this time
+    expect(await liveJobs(v.versionId)).toBe(0);
+    const failed = await version(env, u, v.versionId);
+    expect(failed?.status).toBe("failed");
+    expect(failed?.error).toBe("We couldn't process this file.");
+    const purges = await env.pool.query(
+      "SELECT data FROM pgboss.job WHERE name = 'purge-files' AND data->>'userId' = $1",
+      [u],
+    );
+    expect(purges.rowCount).toBe(1);
+  });
+
+  it("a partly live version that keeps getting lost goes back to ready, keeping its pages and its file", async () => {
+    const u = await newUser(env);
+    const v = await upload(env, u, { name: "live.pdf", bytes: await makeScanPdf(6) });
+    const clock = { now: new Date("2030-09-01T10:00:00Z") };
+    const d = makeDeps(env, {
+      spend: budget(clock, { dailyPages: 3 }),
+      readPage: async ({ pageNo }) => scanText(pageNo),
+    });
+    d.deps.now = () => clock.now;
+    expect(await ingestVersion(d.deps, v)).toBe("paused"); // live with 3 of 6 pages
+    await env.pool.query("DELETE FROM pgboss.job WHERE singleton_key = $1", [`resume:${v.versionId}`]);
+    await withUser(env.pool, u, (tx) =>
+      tx.client.query("UPDATE document_versions SET stats = stats || '{\"resends\": 2}' WHERE id = $1", [v.versionId]),
+    );
+    await endJob(v.versionId, "3 hours");
+    expect(await sweepStuckIngests(env, () => new Date("2030-09-02T01:00:00Z"))).toBe(0);
+    const row = await version(env, u, v.versionId);
+    expect(row?.status).toBe("ready");
+    expect(row?.stats.partial).toEqual({ searchablePages: 3, totalPages: 6 });
+    expect((await state(u, v.versionId, v.documentId)).active).toBe(v.versionId);
+    const purges = await env.pool.query(
+      "SELECT data FROM pgboss.job WHERE name = 'purge-files' AND data->>'userId' = $1",
+      [u],
+    );
+    expect(purges.rowCount).toBe(0);
   });
 
   it("measures 'long ago' on the injected clock", async () => {

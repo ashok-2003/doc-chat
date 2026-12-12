@@ -10,7 +10,7 @@ import { purgeFiles } from "./purge.js";
 import { SWEEP_CRON, SWEEP_QUEUE, sweepStuckIngests } from "./sweeper.js";
 
 const IngestData = z.object({ userId: z.uuid(), versionId: z.uuid(), skipSimilarity: z.boolean().optional() });
-const PurgeData = z.object({ userId: z.string(), keys: z.array(z.string()) });
+const PurgeData = z.object({ userId: z.uuid(), keys: z.array(z.string()) });
 
 export type WorkerLog = (event: string, fields: Record<string, string | number | undefined>) => void;
 export type WorkerDeps = Omit<IngestDeps, "enqueue"> & {
@@ -67,7 +67,11 @@ export async function startWorker(opts: {
           attempt: job.retryCount + 1,
           ...errorFields(error),
         });
-        throw error;
+        // pg-boss stores the thrown error (message, stack and any enumerable fields) in pgboss.job.output, outside row-level
+        // security and past the document's deletion. A database error carries the query's parameters, which hold document
+        // text: only the Postgres code (or the error's name) goes on to the queue. The log line above has the same two fields.
+        // eslint-disable-next-line preserve-caught-error -- a cause would be stored in the job output with its text
+        throw new Error(pgCode(error) ?? (error instanceof Error ? error.name : "UnknownError"));
       }
       const outcome = await failVersion(deps, data, GENERIC_FAILURE);
       log("ingest_gave_up", { jobId: job.id, versionId: data.versionId, outcome, ...errorFields(error) });
@@ -85,8 +89,9 @@ export async function startWorker(opts: {
     if (!job) return;
     const parsed = PurgeData.safeParse(job.data);
     if (!parsed.success) return;
-    await purgeFiles(opts.deps.store, parsed.data);
-    log("purge_finished", { jobId: job.id, files: parsed.data.keys.length });
+    const { deleted, refused } = await purgeFiles(opts.deps.store, parsed.data);
+    if (refused > 0) log("purge_refused", { jobId: job.id, refused }); // never retried: the keys would be refused again
+    log("purge_finished", { jobId: job.id, files: deleted });
   });
 
   return { boss, enqueue, stop: () => boss.stop({ graceful: true, timeout: 25_000 }) };
