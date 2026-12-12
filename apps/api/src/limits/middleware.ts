@@ -2,6 +2,7 @@ import { LIMITS } from "@doc-chat/shared";
 import type { Redis } from "ioredis";
 import type { Request, RequestHandler, Response } from "express";
 import type { Logger } from "pino";
+import { clientIp, limitKeyOf } from "../client-ip.js";
 import { HttpError } from "../errors.js";
 import { acquireSlot } from "./concurrency.js";
 import { HOUR, MINUTE, slidingWindow } from "./sliding-window.js";
@@ -13,7 +14,6 @@ type Check<A extends unknown[] = [Request]> = (...args: A) => Promise<void>;
 const refuse = (what: string, retryAfter: number): HttpError =>
   new HttpError(429, "rate_limited", retryAfter, `Too many ${what}. Try again in ${retryAfter} s.`);
 
-export const ipKey = (req: Request): string => req.ip ?? "unknown";
 export const uploadsKey = (userId: string): string => `rl:upload:${userId}`;
 
 /** Runs the handlers one after another; the first to fail ends the chain. */
@@ -40,7 +40,12 @@ export const onlyWhen =
   (req, res, next) =>
     when(req) ? handler(req, res, next) : next();
 
-export function createLimits(redis: Redis, log: Logger, opts: { acquire?: typeof acquireSlot } = {}) {
+export function createLimits(
+  redis: Redis,
+  log: Logger,
+  config: { CLIENT_IP_HEADER?: string },
+  opts: { acquire?: typeof acquireSlot } = {},
+) {
   const acquire = opts.acquire ?? acquireSlot;
   // If Redis is down every check fails OPEN (the error code is logged): the windows only shield capacity, and the
   // spend guard still caps the money, so an outage must not take the whole demo down with it.
@@ -77,11 +82,16 @@ export function createLimits(redis: Redis, log: Logger, opts: { acquire?: typeof
 
   const perIp = failOpen(
     "ip",
-    window((req) => `rl:ip:${ipKey(req)}`, LIMITS.ip.requestsPerMinute, MINUTE, "requests"),
+    window((req) => `rl:ip:${limitKeyOf(clientIp(req, config))}`, LIMITS.ip.requestsPerMinute, MINUTE, "requests"),
   );
   const newUser = failOpen(
     "newUser",
-    window((req) => `rl:newuser:${ipKey(req)}`, LIMITS.ip.newUsersPerHour, HOUR, "new visitors from this network"),
+    window(
+      (req) => `rl:newuser:${limitKeyOf(clientIp(req, config))}`,
+      LIMITS.ip.newUsersPerHour,
+      HOUR,
+      "new visitors from this network",
+    ),
   );
   const perUser = failOpen(
     "user",

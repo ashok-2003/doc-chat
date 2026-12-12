@@ -6,7 +6,7 @@ import { StatusLine } from "@/components/documents/StatusLine";
 import { FLAGGED_WARNING, SourcePanel } from "@/components/source/SourcePanel";
 import { UsagePanel } from "@/components/usage/UsagePanel";
 import { ApiError } from "@/lib/api";
-import { retryMessage } from "@/lib/errors";
+import { loadFailureMessage, retryMessage } from "@/lib/errors";
 import { cite, doc, msg } from "./fixtures";
 
 afterEach(() => vi.restoreAllMocks());
@@ -157,5 +157,18 @@ describe("429 toasts", () => {
       "Too many requests. Try again in 40 s.",
     );
     expect(retryMessage(new ApiError("internal", "Boom."))).toBe("Boom.");
+  });
+});
+
+describe("failed initial loads", () => {
+  const generic = "We could not load your documents.";
+  it("shows the server's rate-limit message with the wait on a 429, once", () => {
+    const err = new ApiError("rate_limited", "Too many new visitors from this network. Try again in 40 s.", 40);
+    expect(loadFailureMessage(err, generic)).toBe("Too many new visitors from this network. Try again in 40 s.");
+  });
+  it("keeps the generic message for other failures", () => {
+    expect(loadFailureMessage(new ApiError("internal", "Boom."), generic)).toBe(generic);
+    expect(loadFailureMessage(new ApiError("network", "offline"), generic)).toBe(generic);
+    expect(loadFailureMessage(new Error("x"), generic)).toBe(generic);
   });
 });

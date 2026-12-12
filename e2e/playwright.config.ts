@@ -3,6 +3,7 @@ import { defineConfig } from "@playwright/test";
 // Runs against the compose stack (docker compose up -d --build --wait, with AI_PROVIDER=fake) at E2E_BASE_URL.
 export default defineConfig({
   testDir: ".",
+  globalSetup: "./global-setup.ts",
   timeout: 90_000,
   expect: { timeout: 15_000 },
   fullyParallel: false,

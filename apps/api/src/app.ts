@@ -17,7 +17,7 @@ import { usageRouter } from "./routes/usage.js";
 export function createApp(deps: AppDeps, log = pino({ level: process.env.LOG_LEVEL ?? "info" })): express.Express {
   const { config } = deps;
   const app = express();
-  app.set("trust proxy", 1);
+  // trust proxy stays off: X-Forwarded-For is client-controlled. The client IP comes from clientIp() (see client-ip.ts).
   app.disable("x-powered-by");
 
   app.use(originCheck(config.APP_ORIGIN));
@@ -25,7 +25,7 @@ export function createApp(deps: AppDeps, log = pino({ level: process.env.LOG_LEV
   app.use(cookieParser(config.COOKIE_SECRET));
   app.use("/api/health", healthRouter);
   // Everything below /api (even unknown paths) counts against the per-IP window; health is answered above and does not.
-  const limits = createLimits(deps.redis, log);
+  const limits = createLimits(deps.redis, log, config);
   app.use("/api", limits.perIp);
   // Identity is per route group, never global: a request that reaches no route (bots, typos) must not mint a user.
   // Later tasks mount their routers the same way: app.use("/api/documents", requireUser, documentsRouter).
