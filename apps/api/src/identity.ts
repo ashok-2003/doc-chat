@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { ensureUser } from "@doc-chat/db";
-import type { RequestHandler } from "express";
+import type { Request, RequestHandler } from "express";
 import type { Pool } from "pg";
 import { z } from "zod";
 
@@ -21,12 +21,17 @@ const Uuid = z.uuid();
  * Every visitor is a demo user named by a signed cookie. Only a validly signed uuid is accepted; anything else
  * (missing, unsigned, tampered) gets a fresh user. Needs cookie-parser with the signing secret mounted before it.
  */
-export function requireUser(pool: Pool, opts: { secure: boolean }): RequestHandler {
+export function requireUser(
+  pool: Pool,
+  opts: { secure: boolean; beforeCreate?: (req: Request) => Promise<void> },
+): RequestHandler {
   return async (req, res, next) => {
     try {
       const signed: unknown = req.signedCookies?.[COOKIE_NAME];
       let userId = Uuid.safeParse(signed).success ? (signed as string) : undefined;
       if (!userId) {
+        // Only here, where a user would be created: a refusal mints no user and sets no cookie.
+        await opts.beforeCreate?.(req);
         userId = randomUUID();
         res.cookie(COOKIE_NAME, userId, {
           signed: true,
