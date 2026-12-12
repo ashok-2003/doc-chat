@@ -486,10 +486,16 @@ describe("spend settlement and resumeAt", () => {
 
 describe("purgeFiles", () => {
   it("deletes the keys from the store", async () => {
-    await env.store.put("k1", textFile("x"), "text/plain");
-    await env.store.put("k2", textFile("y"), "text/plain");
-    await purgeFiles(env.store, { keys: ["k1", "k2", "missing"] });
-    await expect(env.store.get("k1")).rejects.toThrow();
-    await expect(env.store.get("k2")).rejects.toThrow();
+    const userId = "33333333-3333-4333-8333-333333333333";
+    const [k1, k2, missing] = ["k1", "k2", "missing"].map((k) => `users/${userId}/files/${k}`) as [
+      string,
+      string,
+      string,
+    ];
+    await env.store.put(k1, textFile("x"), "text/plain");
+    await env.store.put(k2, textFile("y"), "text/plain");
+    await purgeFiles(env.store, { userId, keys: [k1, k2, missing] });
+    await expect(env.store.get(k1)).rejects.toThrow();
+    await expect(env.store.get(k2)).rejects.toThrow();
   });
 });

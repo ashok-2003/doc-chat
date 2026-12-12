@@ -41,5 +41,7 @@ export const VersionStatsSchema = z.object({
   /** Set once the version has passed the similarity step (found nothing similar): a retry does not repeat it. */
   similarityChecked: z.boolean().optional(),
   resumeAt: z.string().nullable().optional(),
+  /** How often the stuck-ingest sweeper re-sent this version's job; after 2 a version that is stuck again fails. */
+  resends: z.number().optional(),
 });
 export type VersionStats = z.infer<typeof VersionStatsSchema>;

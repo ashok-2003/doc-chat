@@ -90,6 +90,7 @@ export function makeDeps(
   };
   const spend = {
     takeAiPages: vi.fn(async (_userId: string, wanted: number) => wanted),
+    refundAiPages: vi.fn(async () => {}),
     reserve: vi.fn(async () => {}),
     settle: vi.fn(async () => {}),
     ...opts.spend,
@@ -108,7 +109,7 @@ export async function upload(
   userId: string,
   f: { name: string; bytes: Uint8Array; title?: string; documentId?: string; mime?: string },
 ): Promise<{ userId: string; versionId: string; documentId: string }> {
-  const fileKey = `files/${randomUUID()}`;
+  const fileKey = `users/${userId}/files/${randomUUID()}`;
   await env.store.put(fileKey, f.bytes, f.mime ?? "application/octet-stream");
   const created = await withUser(env.pool, userId, (tx) =>
     createUpload(tx, env.enqueue, {

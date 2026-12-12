@@ -37,6 +37,14 @@ redis.call('INCRBY', KEYS[1], grant)
 ${SET_TTL}
 return grant`;
 
+// KEYS[1] user's page key; ARGV: pages to give back. Never goes below zero, and creates no key that is not there.
+const REFUND = `
+local used = tonumber(redis.call('GET', KEYS[1]) or '0')
+if used <= 0 then return 0 end
+local back = math.min(tonumber(ARGV[1]), used)
+redis.call('DECRBY', KEYS[1], back)
+return back`;
+
 // KEYS[1] counter key; ARGV: amount, ttl.
 const ADD = `
 redis.call('INCRBY', KEYS[1], ARGV[1])
@@ -100,6 +108,13 @@ export function createSpendGuard(redis: Redis, now: () => Date = () => new Date(
       check(Number.isInteger(wanted) && wanted >= 0, "Pages wanted must be a whole number, zero or more.");
       if (wanted === 0) return 0;
       return Number(await redis.eval(TAKE, 1, pagesKey(userId), wanted, LIMITS.user.aiPagesPerDay, TTL_SECONDS));
+    },
+
+    /** Gives back `pages` taken for a read that then failed (today's count only, never below zero). */
+    async refundAiPages(userId: string, pages: number): Promise<void> {
+      check(Number.isInteger(pages) && pages >= 0, "Pages to refund must be a whole number, zero or more.");
+      if (pages === 0) return;
+      await redis.eval(REFUND, 1, pagesKey(userId), pages);
     },
 
     async addChatTokens(userId: string, tokens: number): Promise<void> {

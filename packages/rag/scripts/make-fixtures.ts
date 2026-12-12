@@ -19,6 +19,7 @@ import {
   concatTransformationMatrix,
   PDFDocument,
   PDFHexString,
+  PDFName,
   PDFNumber,
   PDFOperator,
   PDFOperatorNames,
@@ -421,6 +422,20 @@ async function scanPdf(hiddenLayer?: string): Promise<Uint8Array> {
   return doc.save();
 }
 
+/**
+ * A parser bomb: one page whose Flate content stream is 30 million "q Q" operator pairs (120 MB inflated, about 120 KB
+ * on disk). pdf.js needs tens of seconds and gigabytes to build its operator list, so a worker that parses it on the main
+ * thread stalls, and a worker thread with a heap cap runs out of memory. The worker's isolation tests rely on this file.
+ */
+async function parserBombPdf(): Promise<Uint8Array> {
+  const doc = await PDFDocument.create({ updateMetadata: false });
+  const page = doc.addPage(LETTER);
+  const inflated = Buffer.from("q Q ".repeat(30_000_000), "latin1");
+  const stream = doc.context.stream(deflateSync(inflated, { level: 9 }), { Filter: "FlateDecode" });
+  page.node.set(PDFName.of("Contents"), doc.context.register(stream));
+  return doc.save();
+}
+
 async function encryptedPdf(): Promise<Uint8Array> {
   const doc = await PDFDocument.create({ updateMetadata: false });
   const body = await doc.embedFont(StandardFonts.Helvetica);
@@ -660,6 +675,7 @@ save("hard.pdf", await hardPdf());
 save("scan-plain.pdf", await scanPdf());
 save("scan-hidden-ocr.pdf", await scanPdf("Hidden OCR layer 123"));
 save("encrypted.pdf", await encryptedPdf());
+save("parser-bomb.pdf", await parserBombPdf());
 const policy = await policyDocx();
 save("policy.docx", policy);
 save("bomb.docx", await bombDocx());

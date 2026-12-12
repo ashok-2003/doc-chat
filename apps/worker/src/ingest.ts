@@ -44,7 +44,6 @@ import {
   EncryptedPdfError,
   MIN_PAGE_CHARS,
   READER_PROMPT,
-  openPageRenderer,
   readerHint,
   readerOutputSuspect,
   type PageRenderer,
@@ -55,14 +54,11 @@ import {
   detectLang,
   docxToBlocks,
   flagInstructions,
-  inspectPdf,
   markdownToBlocks,
   mergeCrossPageTables,
   normalizeForHash,
   crossCheckNumbers,
-  readPdfTextLayer,
   removeRepeatedHeadersFooters,
-  routePages,
   sha256Hex,
   sniffKind,
   tableShapeOk,
@@ -72,9 +68,10 @@ import {
   type PageRoute,
   type TextLayerPage,
 } from "@doc-chat/rag";
-import { ERROR_MESSAGES, LIMITS, PROCESSING_STATUSES, RAG, type VersionStats } from "@doc-chat/shared";
+import { ERROR_MESSAGES, PROCESSING_STATUSES, RAG, type VersionStats } from "@doc-chat/shared";
 import type { Pool } from "pg";
 import { GENERIC_FAILURE, GoneError, ValidationError, pgCode } from "./errors.js";
+import { IsolationError, openPdfIsolated, type PdfLimits } from "./pdf-isolate.js";
 
 /** Text layer v1 + the page reader's model + reader prompt/rules v1: changing any of them invalidates the page cache. */
 export const PARSER_VERSION = `tl1+${MODELS.flash}+r1`;
@@ -90,6 +87,8 @@ export type IngestDeps = {
   spend: SpendGuard;
   enqueue: Enqueue;
   now?: () => Date;
+  /** Deadlines and heap cap of the PDF worker thread; defaults to DEFAULT_PDF_LIMITS. */
+  pdfLimits?: PdfLimits;
   /** Langfuse tracing; without it a no-op tracer is used. */
   tracer?: Tracer;
   /** Events with ids and error codes only: never document text. */
@@ -180,16 +179,40 @@ const guarded = (
   s: Parameters<typeof setVersionState>[2],
 ): ReturnType<typeof setVersionState> => setVersionState(tx, versionId, { ...s, from: PROCESSING_STATUSES });
 
-/** Marks the version failed with a plain message and queues its file for deletion, in one transaction. */
-export async function failVersion(deps: IngestDeps, job: IngestJob, message: string): Promise<"failed" | "gone"> {
+/**
+ * Marks the version failed with a plain message and queues its file for deletion, in one transaction. A version that is
+ * already live (a partly read one resumed, which is also the document's active version) is never failed: it goes back to
+ * ready with the pages it has, and its file stays, because the live version's file is still needed to resume or open.
+ */
+export async function failVersion(
+  deps: Pick<IngestDeps, "pool" | "enqueue">,
+  job: IngestJob,
+  message: string,
+): Promise<"failed" | "gone"> {
   return withUser(deps.pool, job.userId, async (tx) => {
     const version = await getVersion(tx, job.versionId);
     if (!version || !PROCESSING_STATUSES.includes(version.status)) return "gone";
+    if (await isActiveVersion(tx, job.versionId)) {
+      const back = await setVersionState(tx, job.versionId, {
+        status: "ready",
+        stats: { resumeAt: null },
+        from: PROCESSING_STATUSES,
+      });
+      return back ? "failed" : "gone";
+    }
     if (!(await guarded(tx, job.versionId, { status: "failed", error: message, stats: { resumeAt: null } })))
       return "gone";
     await deps.enqueue(tx, "purge-files", { userId: job.userId, keys: [version.fileKey] });
     return "failed";
   });
+}
+
+async function isActiveVersion(tx: UserTx, versionId: string): Promise<boolean> {
+  const { rows } = await tx.client.query<{ active: string | null }>(
+    `SELECT d.active_version_id AS active FROM document_versions v JOIN documents d ON d.id = v.document_id WHERE v.id = $1`,
+    [versionId],
+  );
+  return rows[0]?.active === versionId;
 }
 
 async function handle(deps: IngestDeps, job: IngestJob, error: unknown): Promise<IngestOutcome> {
@@ -210,6 +233,8 @@ function asValidation(error: unknown): ValidationError | null {
   if (error instanceof ValidationError) return error;
   if (error instanceof EncryptedPdfError) return new ValidationError("This PDF is password-protected.");
   if (error instanceof CorruptFileError) return new ValidationError(ERROR_MESSAGES.corrupt_file);
+  // The PDF thread ran out of time or memory: the file is too much for the worker, and a retry would only repeat it.
+  if (error instanceof IsolationError) return new ValidationError(GENERIC_FAILURE);
   if ((error as { name?: unknown } | null)?.name === "ObjectNotFoundError") return new ValidationError(GENERIC_FAILURE);
   return null;
 }
@@ -376,6 +401,21 @@ async function parse(
   return { blocks: textToBlocks(text, kind), forceFlag: false, lowPages: new Set() };
 }
 
+/** True while the version still exists and is being processed (not deleted, failed or replaced). */
+async function versionLive(tx: UserTx, versionId: string): Promise<boolean> {
+  const v = await getVersion(tx, versionId);
+  return v !== null && PROCESSING_STATUSES.includes(v.status);
+}
+
+/** Gives a page back to the user's daily quota after a failed read; a failure to do so is logged, never raised. */
+async function refundPage(deps: IngestDeps, userId: string): Promise<void> {
+  try {
+    await deps.spend.refundAiPages(userId, 1);
+  } catch (error) {
+    deps.log?.("refund_failed", { errName: error instanceof Error ? error.name : "unknown", errCode: pgCode(error) });
+  }
+}
+
 /** A page's blocks as Markdown, which is what page_parses stores; blocks always come back through markdownToBlocks. */
 function blocksToMarkdown(blocks: Block[]): string {
   // Table blocks never occur in a text-layer page (the PDF reader emits headings and paragraphs only); the AI page reader stores tables as HTML.
@@ -424,18 +464,12 @@ async function parsePdf(
   compare: boolean,
   span: Span,
 ): Promise<Parsed> {
-  const info = await inspectPdf(bytes);
-  if (info.encrypted) throw new ValidationError("This PDF is password-protected.");
-  if (info.pages > LIMITS.file.maxPages)
-    throw new ValidationError(`This PDF has ${info.pages} pages; the limit is ${LIMITS.file.maxPages}.`);
-
-  const layer = await readPdfTextLayer(bytes);
-  const routes = await routePages(bytes, layer);
-  const renderer = await openPageRenderer(bytes); // one open of the PDF; each page is rendered at most once
+  // Text layer, routing and rendering run in a worker thread with a heap cap and deadlines (see pdf-isolate.ts).
+  const pdf = await openPdfIsolated(bytes, deps.pdfLimits);
   try {
-    return await parsePages(deps, job, layer, routes, renderer, compare, span);
+    return await parsePages(deps, job, pdf.layer, pdf.routes, pdf.renderer, compare, span);
   } finally {
-    await renderer.close();
+    await pdf.close();
   }
 }
 
@@ -511,40 +545,34 @@ async function parsePages(
     const garbled = route.reasons.includes("garbled");
     // The text layer of a hidden-text page is an injection vector and a garbled one is noise: the reader sees neither.
     const hint = invisible || garbled ? "" : readerHint(p.text);
-    // One page the reader cannot read must not fail the document: keep the text layer where it can be trusted, flag the
-    // page, and do not cache it, so a re-upload tries again.
+    // A page the reader cannot read keeps its text layer, flagged and uncached (a re-upload tries again), but only where
+    // that layer can be trusted and says something. A page without usable text has nothing to fall back to: the error is
+    // rethrown so the queue retries the job (pages already read are cached), never a silently empty page on a ready version.
+    const usableText = !invisible && !garbled && p.text.trim().length > 0;
     const degrade = (error: unknown): PageParse & { cache: boolean } => {
       deps.log?.("page_read_failed", {
         versionId: job.versionId,
         pageNo: p.pageNo,
         errName: error instanceof Error ? error.name : "unknown",
       });
-      const trusted = !invisible && !garbled;
-      return {
-        markdown: trusted ? blocksToMarkdown(p.blocks) : "",
-        confidence: "low",
-        source: "text_layer",
-        cache: false,
-      };
+      if (!usableText) throw error;
+      return { markdown: blocksToMarkdown(p.blocks), confidence: "low", source: "text_layer", cache: false };
     };
-    // Order matters: render, reserve, then take the page. Whatever fails before the take costs the user no AI page, and a
-    // refused page releases the reservation (there is no way to give a taken page back).
+    // Order matters: render, check the version still exists, reserve, then take the page. Whatever fails before the take
+    // costs the user no AI page, and a refused page releases the reservation (there is no way to give a taken page back
+    // short of refundAiPages, used when the read itself fails).
     let png: Uint8Array;
     try {
       png = await renderer.png(p.pageNo);
     } catch (error) {
+      if (error instanceof IsolationError) throw error; // the thread is gone: nothing to degrade to
       return degrade(error);
     }
+    // A delete or replacement during the run: no further paid read. One cheap indexed lookup per paid read (seconds and
+    // money) is far cheaper than flushing the pages every time, and a flush would only notice at its own next write.
+    if (!(await db((tx) => versionLive(tx, job.versionId)))) throw new GoneError();
     const estimate = estimateReadUsd(hint.length);
-    try {
-      await deps.spend.reserve("reading", estimate);
-    } catch (error) {
-      if (invisible && error instanceof BudgetExhaustedError) {
-        unreadHidden.add(p.pageNo);
-        return null;
-      }
-      throw error;
-    }
+    await deps.spend.reserve("reading", estimate);
     let granted: number;
     try {
       granted = await deps.spend.takeAiPages(job.userId, 1);
@@ -554,22 +582,19 @@ async function parsePages(
     }
     if (granted < 1) {
       await settle(deps, estimate, 0);
-      if (invisible) {
-        unreadHidden.add(p.pageNo);
-        return null;
-      }
       throw new BudgetExhaustedError("user_pages", nextUtcMidnight((deps.now ?? (() => new Date()))()));
     }
     cost.usd = 0;
     let ai: string;
     try {
-      aiRead++;
       ai = await reader.readPage({ png, textLayer: hint, pageNo: p.pageNo, prompt: READER_PROMPT });
     } catch (error) {
       await settle(deps, estimate, cost.usd);
+      await refundPage(deps, job.userId); // a read that failed gave the user nothing: the page goes back to the quota
       if (error instanceof BudgetExhaustedError) throw error;
       return degrade(error);
     }
+    aiRead++;
     await settle(deps, estimate, cost.usd);
     // The text layer vouches for the reader's output only where it is trustworthy and long enough to say something.
     if (!invisible && !garbled && p.text.trim().length >= CROSS_CHECK_MIN_CHARS) {
@@ -611,7 +636,8 @@ async function parsePages(
               made = await readHard(p, route);
             } catch (error) {
               if (!(error instanceof BudgetExhaustedError)) throw error;
-              pauseAt = error.resetAt;
+              pauseAt = error.resetAt; // a refused hidden-text page pauses the job like any other hard page
+              if (route.reasons.includes("invisible-text")) unreadHidden.add(p.pageNo);
             }
           }
           if (!made) unread.add(p.pageNo);

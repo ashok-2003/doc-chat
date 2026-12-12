@@ -48,6 +48,18 @@ describe("spend guard", () => {
     expect(await g.takeAiPages("u1", 1)).toBe(0);
   });
 
+  it("refunds pages to a user's quota, never below zero", async () => {
+    const g = createSpendGuard(redis, at("2026-12-12T10:00:00Z"));
+    expect(await g.takeAiPages("u1", 5)).toBe(5);
+    await g.refundAiPages("u1", 2);
+    expect((await g.status("u1")).aiPagesUsed).toBe(3);
+    await g.refundAiPages("u1", 10);
+    expect((await g.status("u1")).aiPagesUsed).toBe(0);
+    expect(await g.takeAiPages("u1", 300)).toBe(300);
+    await g.refundAiPages("u2", 1); // nothing was taken: no negative count, no effect
+    expect((await g.status("u2")).aiPagesUsed).toBe(0);
+  });
+
   it("concurrent reserves never overshoot the cap", async () => {
     const g = createSpendGuard(redis, at("2026-12-12T10:00:00Z"));
     const results = await Promise.allSettled(Array.from({ length: 50 }, () => g.reserve("reading", 0.1)));
