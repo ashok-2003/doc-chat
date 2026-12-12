@@ -496,7 +496,7 @@ describe("ask", () => {
     expect(last(events)).toEqual({
       type: "error",
       code: "budget_exhausted",
-      message: "Today's demo budget is used up. Try again after 05:30 IST.",
+      message: "Today's demo budget is used up. Try again after 00:00 UTC (05:30 IST).",
     });
     expect(types(events)).not.toContain("claim");
     expect(spy.streamCalls + spy.answerCalls).toBe(0);
@@ -521,7 +521,7 @@ describe("ask", () => {
       {
         type: "error",
         code: "budget_exhausted",
-        message: "Today's demo budget is used up. Try again after 05:30 IST.",
+        message: "Today's demo budget is used up. Try again after 00:00 UTC (05:30 IST).",
       },
     ]);
     expect(result.status).toBe("failed");

@@ -98,8 +98,8 @@ type DoneEvent = Extract<SseEvent, { type: "done" }>;
 
 const ALL_ON: AskOptions = { mode: "hybrid", rerank: true, gates: true };
 
-// The chat pools reset at 00:00 UTC, which is 05:30 in India.
-export const BUDGET_MESSAGE = "Today's demo budget is used up. Try again after 05:30 IST.";
+// The chat pools reset at 00:00 UTC (05:30 in India).
+export const BUDGET_MESSAGE = "Today's demo budget is used up. Try again after 00:00 UTC (05:30 IST).";
 
 const PROGRESS = {
   checking: "Checking the sources…",

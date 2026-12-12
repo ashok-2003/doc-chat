@@ -9,7 +9,7 @@ const directive = (csp: string, name: string): string[] =>
     ?.split(/\s+/)
     .slice(1) ?? [];
 
-describe("security headers (M10)", () => {
+describe("security headers", () => {
   const csp = cspFor({ objectStore: "https://acct.r2.cloudflarestorage.com/some/path", dev: false });
 
   it("allows the app's own origin and nothing else by default", () => {
@@ -44,5 +44,11 @@ describe("security headers (M10)", () => {
     expect(h["Referrer-Policy"]).toBe("strict-origin-when-cross-origin");
     expect(h["Permissions-Policy"]).toBe("camera=(), microphone=(), geolocation=(), payment=(), usb=()");
     expect(h["Content-Security-Policy"]).toContain("frame-ancestors 'none'");
+  });
+  it("sends Strict-Transport-Security in production only", () => {
+    const value = (dev: boolean) =>
+      securityHeaders({ dev })[0]!.headers.find((x) => x.key === "Strict-Transport-Security")?.value;
+    expect(value(false)).toBe("max-age=31536000; includeSubDomains");
+    expect(value(true)).toBeUndefined();
   });
 });

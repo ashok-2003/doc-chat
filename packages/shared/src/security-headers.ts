@@ -40,6 +40,8 @@ export function securityHeaders(opts: Opts): { source: string; headers: { key: s
     {
       source: "/:path*",
       headers: [
+        // Production is https only; in development (plain http on localhost) the header would be ignored at best.
+        ...(opts.dev ? [] : [{ key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" }]),
         { key: "Content-Security-Policy", value: cspFor(opts) },
         { key: "X-Content-Type-Options", value: "nosniff" },
         { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
