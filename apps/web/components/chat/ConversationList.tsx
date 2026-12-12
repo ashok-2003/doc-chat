@@ -28,8 +28,8 @@ export function ConversationList({
 
   return (
     <div className="flex items-center gap-2">
-      <Button type="button" variant="outline" size="sm" onClick={onNew}>
-        <Plus /> New chat
+      <Button type="button" variant="outline" size="sm" aria-label="New chat" onClick={onNew}>
+        <Plus /> <span className="hidden sm:inline">New chat</span>
       </Button>
       {chats.length > 0 && (
         <DropdownMenu>

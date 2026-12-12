@@ -28,6 +28,15 @@ const Base = z.object({
   VOYAGE_API_KEY: z.string().min(1).optional(),
   /** Endpoint put in signed file links, when the browser reaches the object store at another address than the API. */
   S3_PUBLIC_ENDPOINT: z.string().min(1).optional(),
+  /**
+   * Header carrying the real client IP (e.g. "x-real-ip"), set and overwritten by the platform edge. Unset: the socket
+   * address is used. Only set it when the API is reachable through that edge alone, or a client can send any IP.
+   */
+  CLIENT_IP_HEADER: z
+    .string()
+    .regex(/^[A-Za-z0-9-]+$/, "must be a header name")
+    .transform((v) => v.toLowerCase())
+    .optional(),
 });
 
 export const ApiConfigSchema = Base.superRefine((env, ctx) => {

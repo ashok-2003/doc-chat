@@ -25,6 +25,7 @@ export const testConfig = (over: Partial<ApiConfig> = {}): ApiConfig => ({
   S3_SECRET_ACCESS_KEY: "unused",
   COOKIE_SECRET: "test-cookie-secret-test-cookie-secret",
   APP_ORIGIN,
+  CLIENT_IP_HEADER: "x-real-ip",
   AI_PROVIDER: "fake",
   ...over,
 });
@@ -51,13 +52,13 @@ export function buildTestApp(over: Partial<ApiConfig> = {}, o: Partial<AppDeps> 
     log ?? pino({ level: "silent" }),
   );
   // Tests make hundreds of users from one machine; without this they would all share one client IP and hit the
-  // per-IP limits. A request that names no client IP (X-Forwarded-For) gets a fresh one.
+  // per-IP limits. A request that names no client IP (X-Real-IP) gets a fresh one.
   const target = app as unknown as { handle: (...a: unknown[]) => void };
   const handle = target.handle.bind(app);
   target.handle = ((req: express.Request, res: express.Response, next: express.NextFunction) => {
-    if (!req.headers["x-forwarded-for"]) {
+    if (!req.headers["x-real-ip"]) {
       const n = ++clientCounter;
-      req.headers["x-forwarded-for"] = `10.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}`;
+      req.headers["x-real-ip"] = `10.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}`;
     }
     handle(req, res, next);
   }) as typeof target.handle;

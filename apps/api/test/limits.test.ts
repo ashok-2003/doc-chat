@@ -1,5 +1,5 @@
 // Layered rate limits: the primitives on a fake clock, then the middleware over HTTP (each test uses its own client IP
-// via X-Forwarded-For, since trust proxy is 1, so windows never leak between tests).
+// via X-Real-IP, since CLIENT_IP_HEADER is x-real-ip in the test config, so windows never leak between tests).
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { createFakeProviders } from "@doc-chat/ai";
@@ -71,7 +71,7 @@ describe("ask slot", () => {
       await new Promise<void>((r) => (leaveNow = r));
       return release;
     };
-    const limits = createLimits(redis, pino({ level: "silent" }), { acquire: slowAcquire });
+    const limits = createLimits(redis, pino({ level: "silent" }), {}, { acquire: slowAcquire });
     const res = Object.assign(new EventEmitter(), { destroyed: false, writableEnded: false });
     const next = vi.fn();
     limits.ask({ userId } as never, res as never, next);
@@ -91,9 +91,9 @@ describe("limits over HTTP", () => {
 
   it("the 21st upload in an hour gets 429 with Retry-After", async () => {
     const ip = nextIp();
-    const me = await request(app).get("/api/me").set("X-Forwarded-For", ip);
+    const me = await request(app).get("/api/me").set("X-Real-IP", ip);
     const cookie = cookieOf(me);
-    const post = () => request(app).post("/api/documents").set("X-Forwarded-For", ip).set("Cookie", cookie);
+    const post = () => request(app).post("/api/documents").set("X-Real-IP", ip).set("Cookie", cookie);
     // An empty body is refused by the route (400), but still counts as an upload attempt.
     for (let i = 0; i < LIMITS.user.uploadsPerHour; i++) expect((await post().send({})).status).not.toBe(429);
     const r = await post().send({});
@@ -103,22 +103,20 @@ describe("limits over HTTP", () => {
     expect(r.body.retryAfterSeconds).toBe(Number(r.headers["retry-after"]));
     expect(r.body.message).toMatch(/^Too many uploads\. Try again in \d+ s\.$/);
     // Listing documents is not an upload.
-    expect((await request(app).get("/api/documents").set("X-Forwarded-For", ip).set("Cookie", cookie)).status).toBe(
-      200,
-    );
+    expect((await request(app).get("/api/documents").set("X-Real-IP", ip).set("Cookie", cookie)).status).toBe(200);
   });
 
   async function askSetup(ip: string, on = app) {
-    const me = await request(on).get("/api/me").set("X-Forwarded-For", ip);
+    const me = await request(on).get("/api/me").set("X-Real-IP", ip);
     const cookie = cookieOf(me);
-    const c = await request(on).post("/api/conversations").set("Cookie", cookie).set("X-Forwarded-For", ip).send({});
+    const c = await request(on).post("/api/conversations").set("Cookie", cookie).set("X-Real-IP", ip).send({});
     return { cookie, id: c.body.id as string, userId: me.body.userId as string };
   }
   const ask = (on: typeof app, ip: string, cookie: string, id: string) =>
     request(on)
       .post(`/api/conversations/${id}/ask`)
       .set("Cookie", cookie)
-      .set("X-Forwarded-For", ip)
+      .set("X-Real-IP", ip)
       .send({ question: "termination fee" });
 
   it("chat allows a burst of 5 then one every 15 s", async () => {
@@ -169,7 +167,7 @@ describe("limits over HTTP", () => {
             port,
             method: "POST",
             path: `/api/conversations/${id}/ask`,
-            headers: { "Content-Type": "application/json", Cookie: cookie, "X-Forwarded-For": ip },
+            headers: { "Content-Type": "application/json", Cookie: cookie, "X-Real-IP": ip },
           },
           (res) => {
             if (res.statusCode !== 200) return reject(new Error(`status ${res.statusCode}`));
@@ -213,36 +211,34 @@ describe("limits over HTTP", () => {
   it("the 21st new user from one IP in an hour is refused", async () => {
     const ip = nextIp();
     for (let i = 0; i < LIMITS.ip.newUsersPerHour; i++) {
-      expect((await request(app).get("/api/me").set("X-Forwarded-For", ip)).status).toBe(200);
+      expect((await request(app).get("/api/me").set("X-Real-IP", ip)).status).toBe(200);
     }
-    const r = await request(app).get("/api/me").set("X-Forwarded-For", ip);
+    const r = await request(app).get("/api/me").set("X-Real-IP", ip);
     expect(r.status).toBe(429);
     expect(r.headers["set-cookie"]).toBeUndefined();
     expect(r.body.message).toMatch(/^Too many new visitors from this network\. Try again in \d+ s\.$/);
     // A returning visitor (valid cookie) from the same IP is not a new user.
-    const other = await request(app).get("/api/me").set("X-Forwarded-For", nextIp());
-    expect((await request(app).get("/api/me").set("X-Forwarded-For", ip).set("Cookie", cookieOf(other))).status).toBe(
-      200,
-    );
+    const other = await request(app).get("/api/me").set("X-Real-IP", nextIp());
+    expect((await request(app).get("/api/me").set("X-Real-IP", ip).set("Cookie", cookieOf(other))).status).toBe(200);
   });
 
   it("the per-user window refuses the 121st call in a minute; health is never limited", async () => {
     const ip = nextIp();
-    const cookie = cookieOf(await request(app).get("/api/me").set("X-Forwarded-For", ip));
-    const get = () => request(app).get("/api/documents").set("X-Forwarded-For", ip).set("Cookie", cookie);
+    const cookie = cookieOf(await request(app).get("/api/me").set("X-Real-IP", ip));
+    const get = () => request(app).get("/api/documents").set("X-Real-IP", ip).set("Cookie", cookie);
     for (let i = 0; i < LIMITS.user.apiCallsPerMinute - 1; i++) expect((await get()).status).toBe(200);
     const r = await get();
     expect(r.status).toBe(429);
     expect(r.body.message).toMatch(/^Too many requests\./);
     for (let i = 0; i < 5; i++)
-      expect((await request(app).get("/api/health").set("X-Forwarded-For", ip)).status).not.toBe(429);
+      expect((await request(app).get("/api/health").set("X-Real-IP", ip)).status).not.toBe(429);
   });
 
   it("usage reports counts against LIMITS", async () => {
     const ip = nextIp();
     const { cookie, userId } = await askSetup(ip);
     await seedDocument(pool, userId, { title: "MSA", chunks: [{ content: TERMINATION, headingPath: [] }] });
-    const r = await request(app).get("/api/usage").set("Cookie", cookie).set("X-Forwarded-For", ip);
+    const r = await request(app).get("/api/usage").set("Cookie", cookie).set("X-Real-IP", ip);
     expect(r.status).toBe(200);
     const usage = UsageDtoSchema.parse(r.body);
     expect(usage.documents).toEqual({ used: 1, max: LIMITS.user.maxDocuments });
@@ -253,8 +249,8 @@ describe("limits over HTTP", () => {
     expect(typeof usage.chatBudgetOpen).toBe("boolean");
     expect(typeof usage.readingBudgetOpen).toBe("boolean");
     // An upload attempt shows in the hourly meter.
-    await request(app).post("/api/documents").set("Cookie", cookie).set("X-Forwarded-For", ip).send({});
-    const after = await request(app).get("/api/usage").set("Cookie", cookie).set("X-Forwarded-For", ip);
+    await request(app).post("/api/documents").set("Cookie", cookie).set("X-Real-IP", ip).send({});
+    const after = await request(app).get("/api/usage").set("Cookie", cookie).set("X-Real-IP", ip);
     expect(after.body.uploadsThisHour.used).toBe(1);
   });
 
@@ -263,7 +259,7 @@ describe("limits over HTTP", () => {
     dead.disconnect();
     const broken = buildTestApp({}, { redis: dead });
     try {
-      const r = await request(broken.app).get("/api/me").set("X-Forwarded-For", nextIp());
+      const r = await request(broken.app).get("/api/me").set("X-Real-IP", nextIp());
       expect(r.status).toBe(200);
     } finally {
       await broken.close();

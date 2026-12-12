@@ -4,14 +4,14 @@ import { LIMITS } from "@doc-chat/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { deleteDocument } from "@/lib/api";
-import { retryMessage } from "@/lib/errors";
+import { loadFailureMessage, retryMessage } from "@/lib/errors";
 import { DOCUMENTS_KEY, useDocuments } from "@/lib/use-documents";
 import { DocumentCard } from "./DocumentCard";
 import { UsagePanel } from "@/components/usage/UsagePanel";
 import { UploadButton } from "./UploadButton";
 
 export function DocumentsPane() {
-  const { data, isPending, isError, refetch } = useDocuments();
+  const { data, isPending, isError, error, refetch } = useDocuments();
   const client = useQueryClient();
   const remove = useMutation({
     mutationFn: deleteDocument,
@@ -42,7 +42,7 @@ export function DocumentsPane() {
         {isPending && <p className="text-sm text-ink-muted">Loading your documents...</p>}
         {isError && (
           <p className="text-sm">
-            We could not load your documents.{" "}
+            {loadFailureMessage(error, "We could not load your documents.")}{" "}
             <button className="text-action underline-offset-4 hover:underline" onClick={() => refetch()}>
               Try again
             </button>

@@ -15,3 +15,8 @@ Places where the AI was wrong while building this project, and how a reviewer or
 - 2026-12-12 (Task 16): the first e2e run failed because the fake generator quotes the first sentence of the top
   chunk, and the 3-page fixture was one chunk that began with the parties clause, not the notice period. Fixed in the
   fixture (a "Key terms" opening with the notice period), not in the verification code.
+- 2026-12-12 (Task 21, found in e2e): the limits keyed on `req.ip` with `trust proxy` 1, and the Next rewrite forwards a
+  client-supplied `X-Forwarded-For` verbatim, so any visitor could pick the IP the per-IP limits counted (a probe
+  through port 3000 minted a user under `rl:newuser:9.9.9.9`); without the header, all visitors shared the web
+  container's address. `trust proxy` is now off and `clientIp()` reads only the socket address, or the validated first
+  value of `CLIENT_IP_HEADER` when the edge sets one. Tests send forged `X-Forwarded-For` and check the key.
