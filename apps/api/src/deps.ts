@@ -1,4 +1,4 @@
-import type { OnUsage, Providers, SpendGuard } from "@doc-chat/ai";
+import type { OnUsage, Providers, SpendGuard, Tracer } from "@doc-chat/ai";
 import type { Enqueue } from "@doc-chat/db";
 import type { Redis } from "ioredis";
 import type { Pool } from "pg";
@@ -21,4 +21,6 @@ export type AppDeps = {
   ai: AiFactory;
   spend: SpendGuard;
   config: ApiConfig;
+  /** Langfuse tracing; without it a no-op tracer is used. */
+  tracer?: Tracer;
 };

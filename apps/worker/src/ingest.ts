@@ -3,13 +3,20 @@
 // version's page list first, then page parses together with a version write, then chunk contents and the version's
 // chunks in one transaction, then the switch. A deleted version surfaces as a write that finds it gone (GoneError, which
 // rolls its transaction back), a foreign-key violation, or NotFoundError; the job then stops with "gone".
+//
+// Langfuse (spec §14): the run is one "upload" trace with a span per stage (validate, pages, similarity, chunk, embed,
+// switch). Spans carry ids, counts, page numbers' counts and cost, through the SafeAttrs guard of @doc-chat/ai; never
+// text (titles and file names included). `deps.tracer` defaults to a no-op.
 import {
   MAX_OUTPUT,
   MODELS,
   PRICES,
+  noopTracer,
   type OnUsage,
   type Providers,
+  type Span,
   type SpendGuard,
+  type Tracer,
   BudgetExhaustedError,
 } from "@doc-chat/ai";
 import {
@@ -83,6 +90,8 @@ export type IngestDeps = {
   spend: SpendGuard;
   enqueue: Enqueue;
   now?: () => Date;
+  /** Langfuse tracing; without it a no-op tracer is used. */
+  tracer?: Tracer;
   /** Events with ids and error codes only: never document text. */
   log?: (event: string, fields: Record<string, string | number | undefined>) => void;
 };
@@ -95,6 +104,7 @@ export type IngestJob = { userId: string; versionId: string; skipSimilarity?: bo
  */
 export type IngestOutcome = "done" | "gone" | "failed" | "paused" | "busy" | "needs_decision";
 
+const NO_TRACER = noopTracer();
 const PAGE_PROGRESS_EVERY = 10;
 const CHUNK_WRITE_ATTEMPTS = 3;
 const SNIFF_BYTES = 4096;
@@ -134,9 +144,20 @@ export async function ingestVersion(deps: IngestDeps, job: IngestJob): Promise<I
     );
     if (!rows[0]?.ok) return "busy";
     try {
-      return await run(deps, job);
-    } catch (error) {
-      return await handle(deps, job, error);
+      return await (deps.tracer ?? NO_TRACER).trace(
+        "upload",
+        { userId: job.userId, versionId: job.versionId, skipSimilarity: job.skipSimilarity ?? false },
+        async (t) => {
+          let outcome: IngestOutcome;
+          try {
+            outcome = await run(deps, job, t);
+          } catch (error) {
+            outcome = await handle(deps, job, error);
+          }
+          t.set({ outcome });
+          return outcome;
+        },
+      );
     } finally {
       await lock
         .query("SELECT pg_advisory_unlock(hashtext('doc-chat:ingest'), hashtext($1))", [job.versionId])
@@ -252,7 +273,7 @@ async function holdForDecision(deps: IngestDeps, job: IngestJob, similarTo: Simi
   return held;
 }
 
-async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
+async function run(deps: IngestDeps, job: IngestJob, trace: Span): Promise<IngestOutcome> {
   const { pool, userId, versionId } = { ...deps, ...job };
   const db = <T>(fn: (tx: UserTx) => Promise<T>): Promise<T> => withUser(pool, userId, fn);
   const move = async (s: Parameters<typeof setVersionState>[2]): Promise<void> => {
@@ -272,14 +293,27 @@ async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
   const compare = mayCompare && !version.stats.decision && !version.stats.similarityChecked;
 
   await move({ status: "reading", error: null, stats: { resumeAt: null } });
-  const bytes = await deps.store.get(version.fileKey);
-  const kind = sniffKind(bytes.subarray(0, SNIFF_BYTES), version.fileName);
-  if (!kind) throw new ValidationError(ERROR_MESSAGES.unsupported_type);
+  const { bytes, kind } = await trace.span("validate", async (s) => {
+    const raw = await deps.store.get(version.fileKey);
+    const sniffed = sniffKind(raw.subarray(0, SNIFF_BYTES), version.fileName);
+    s.set({ kind: sniffed ?? "unsupported", bytes: raw.byteLength, versionNo: version.versionNo, compare });
+    if (!sniffed) throw new ValidationError(ERROR_MESSAGES.unsupported_type);
+    return { bytes: raw, kind: sniffed };
+  });
 
-  const parsed = await parse(deps, job, kind, bytes, compare);
+  const parsed = await trace.span("pages", (s) => parse(deps, job, kind, bytes, compare, s));
   if (parsed.similar) return (await holdForDecision(deps, job, parsed.similar)) ? "needs_decision" : "gone";
   const { pause } = parsed;
-  const chunks = toChunkRows(chunkBlocks(parsed.blocks), version.title, parsed);
+  const chunks = await trace.span("chunk", async (s) => {
+    const rows = toChunkRows(chunkBlocks(parsed.blocks), version.title, parsed);
+    s.set({
+      chunks: rows.length,
+      tables: rows.filter((c) => c.kind === "table").length,
+      flagged: rows.filter((c) => c.flagged).length,
+      lowConfidence: rows.filter((c) => c.confidence === "low").length,
+    });
+    return rows;
+  });
   // A new version of a document that already answers never goes live half read: the old one keeps answering, and this
   // one is not even indexed until it can be read whole.
   const live = pause ? await db((tx) => mayGoLivePartly(tx, versionId)) : true;
@@ -290,22 +324,25 @@ async function run(deps: IngestDeps, job: IngestJob): Promise<IngestOutcome> {
   if (chunks.length === 0) throw new ValidationError("We couldn't find any text in this file.");
 
   await move({ status: "indexing" });
-  await embedAndWrite(deps, job, chunks);
+  await trace.span("embed", (s) => embedAndWrite(deps, job, chunks, s));
   try {
-    await db(async (tx) => {
-      await activateVersion(tx, deps.enqueue, versionId);
-      if (!pause) {
-        await setVersionState(tx, versionId, { clearStats: ["partial"] });
-        return;
-      }
-      // Live with the pages read so far; the status goes back to waiting_budget in the same transaction as the switch.
-      const moved = await setVersionState(tx, versionId, {
-        status: "waiting_budget",
-        stats: { partial, resumeAt: pause.resumeAt.toISOString() },
-        from: ["ready"],
+    await trace.span("switch", (s) => {
+      s.set({ partial: Boolean(pause) });
+      return db(async (tx) => {
+        await activateVersion(tx, deps.enqueue, versionId);
+        if (!pause) {
+          await setVersionState(tx, versionId, { clearStats: ["partial"] });
+          return;
+        }
+        // Live with the pages read so far; the status goes back to waiting_budget in the same transaction as the switch.
+        const moved = await setVersionState(tx, versionId, {
+          status: "waiting_budget",
+          stats: { partial, resumeAt: pause.resumeAt.toISOString() },
+          from: ["ready"],
+        });
+        if (!moved) throw new GoneError(); // rolls the switch back too: no resume job for a version that is not waiting
+        await sendResume(deps, tx, job, pause.resumeAt);
       });
-      if (!moved) throw new GoneError(); // rolls the switch back too: no resume job for a version that is not waiting
-      await sendResume(deps, tx, job, pause.resumeAt);
     });
   } catch (error) {
     if (error instanceof NotFoundError) return "gone";
@@ -328,8 +365,9 @@ async function parse(
   kind: "pdf" | "docx" | "txt" | "md",
   bytes: Uint8Array,
   compare: boolean,
+  span: Span,
 ): Promise<Parsed> {
-  if (kind === "pdf") return parsePdf(deps, job, bytes, compare);
+  if (kind === "pdf") return parsePdf(deps, job, bytes, compare, span);
   if (kind === "docx") {
     const { blocks, flagged } = await docxToBlocks(bytes);
     return { blocks, forceFlag: flagged, lowPages: new Set() };
@@ -379,7 +417,13 @@ async function pageHash(renderer: PageRenderer, p: TextLayerPage, route: PageRou
 
 type PageParse = { markdown: string; confidence: "high" | "low"; source: "text_layer" | "ai" };
 
-async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array, compare: boolean): Promise<Parsed> {
+async function parsePdf(
+  deps: IngestDeps,
+  job: IngestJob,
+  bytes: Uint8Array,
+  compare: boolean,
+  span: Span,
+): Promise<Parsed> {
   const info = await inspectPdf(bytes);
   if (info.encrypted) throw new ValidationError("This PDF is password-protected.");
   if (info.pages > LIMITS.file.maxPages)
@@ -389,7 +433,7 @@ async function parsePdf(deps: IngestDeps, job: IngestJob, bytes: Uint8Array, com
   const routes = await routePages(bytes, layer);
   const renderer = await openPageRenderer(bytes); // one open of the PDF; each page is rendered at most once
   try {
-    return await parsePages(deps, job, layer, routes, renderer, compare);
+    return await parsePages(deps, job, layer, routes, renderer, compare, span);
   } finally {
     await renderer.close();
   }
@@ -402,6 +446,7 @@ async function parsePages(
   routes: PageRoute[],
   renderer: PageRenderer,
   compare: boolean,
+  span: Span,
 ): Promise<Parsed> {
   const db = <T>(fn: (tx: UserTx) => Promise<T>): Promise<T> => withUser(deps.pool, job.userId, fn);
   const hashes: string[] = [];
@@ -425,7 +470,11 @@ async function parsePages(
 
   // Before the reader or the embedder is called: a version that is mostly pages of another document waits for the user.
   if (compare) {
-    const similar = await db((tx) => similarDocument(tx, job.versionId));
+    const similar = await span.span("similarity", async (s) => {
+      const found = await db((tx) => similarDocument(tx, job.versionId));
+      s.set({ held: found !== null, match: found ? found.match : null });
+      return found;
+    });
     if (similar) return { blocks: [], forceFlag: false, lowPages: new Set(), similar };
     await db(async (tx) => {
       if (!(await guarded(tx, job.versionId, { stats: { similarityChecked: true } }))) throw new GoneError();
@@ -531,6 +580,20 @@ async function parsePages(
     return { markdown: ai, confidence: tableShapeOk(ai) ? "high" : "low", source: "ai", cache: true };
   };
 
+  const report = (): void =>
+    span.set({
+      pages: layer.length,
+      routedHard: routes.filter((r) => r.hard).length,
+      hiddenText: hidden.length,
+      cached: cached.size,
+      reused,
+      aiRead,
+      lowConfidence: lowPages.size,
+      unreadHidden: unreadHidden.size,
+      unread: unread.size,
+      budgetPaused: pauseAt !== null,
+      costUsd: cost.total,
+    });
   try {
     for (const [i, p] of layer.entries()) {
       const hash = hashes[i]!;
@@ -574,6 +637,7 @@ async function parsePages(
       if (done % PAGE_PROGRESS_EVERY === 0 && done < layer.length) await flush();
     }
   } catch (error) {
+    report();
     // Pages read so far stay cached whatever stops the run: a retry or the resumed job finds them.
     await flush().catch((flushError: unknown) =>
       deps.log?.("flush_failed", {
@@ -585,6 +649,7 @@ async function parsePages(
     throw error;
   }
   await flush();
+  report();
   const stats: Partial<VersionStats> = {};
   const clearStats: (keyof VersionStats)[] = [];
   if (lowPages.size > 0) stats.lowConfidencePages = [...lowPages];
@@ -602,10 +667,11 @@ async function parsePages(
 }
 
 /** Reports every provider call's cost to ai_usage for the job's user and sums it into `cost` (for the reserve/settle pair around a call). */
-function meter(deps: IngestDeps, job: IngestJob): { onUsage: OnUsage; cost: { usd: number } } {
-  const cost = { usd: 0 };
+function meter(deps: IngestDeps, job: IngestJob): { onUsage: OnUsage; cost: { usd: number; total: number } } {
+  const cost = { usd: 0, total: 0 }; // `usd` is reset around each reserve/settle pair; `total` is the whole run's (trace)
   const onUsage: OnUsage = async (u) => {
     cost.usd += u.costUsd;
+    cost.total += u.costUsd;
     await withUser(deps.pool, job.userId, (tx) => insertAiUsage(tx, u));
   };
   return { onUsage, cost };
@@ -643,7 +709,7 @@ function toChunkRows(chunks: ReturnType<typeof chunkBlocks>, title: string, pars
 
 type EmbeddedRow = ChunkRow & { embedding: number[] };
 
-async function embedAndWrite(deps: IngestDeps, job: IngestJob, chunks: ChunkRow[]): Promise<void> {
+async function embedAndWrite(deps: IngestDeps, job: IngestJob, chunks: ChunkRow[], span: Span): Promise<void> {
   const { pool } = deps;
   const db = <T>(fn: (tx: UserTx) => Promise<T>): Promise<T> => withUser(pool, job.userId, fn);
   const { onUsage, cost } = meter(deps, job);
@@ -669,6 +735,13 @@ async function embedAndWrite(deps: IngestDeps, job: IngestJob, chunks: ChunkRow[
       flaggedChunks: chunks.filter((c) => c.flagged).length,
     };
     stats.chunksReused = chunks.length - stats.chunksEmbedded!;
+    span.set({
+      chunks: stats.chunksTotal!,
+      embedded: stats.chunksEmbedded!,
+      reused: stats.chunksReused,
+      attempts: attempt,
+      costUsd: cost.total,
+    });
     try {
       await db(async (tx) => {
         await putChunkContents(
