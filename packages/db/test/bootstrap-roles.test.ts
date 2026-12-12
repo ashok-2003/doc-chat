@@ -234,6 +234,25 @@ describe("ensureRoles for a Render-shaped admin (not a superuser)", () => {
     await db?.stop();
   });
 
+  it("works when the platform made its admin the explicit owner of schema public (seen on Render)", async () => {
+    await asUser(db.adminUrl, (c) => c.query("create database render_db2 owner render_admin"));
+    const superUrl = new URL(db.adminUrl);
+    superUrl.pathname = "/render_db2";
+    await asUser(superUrl.toString(), async (c) => {
+      await c.query("alter schema public owner to render_admin");
+      if (!trusted) await c.query("create extension if not exists vector");
+    });
+    const adminUrl = new URL(renderUrl);
+    adminUrl.pathname = "/render_db2";
+    const urls = await ensureRoles(adminUrl.toString(), SEED_A);
+    await migrate(urls.migratorUrl);
+    await assertRuntimeRoleIsolated(urls.runtimeUrl);
+    await asUser(adminUrl.toString(), async (c) => {
+      const owner = await c.query("select nspowner::regrole::text as owner from pg_namespace where nspname = 'public'");
+      expect(owner.rows[0].owner).toBe("app_migrator");
+    });
+  });
+
   it("works, twice, and the migrator can migrate; the runtime role is isolated and reads under RLS", async () => {
     await ensureRoles(renderUrl, SEED_A);
     const urls = await ensureRoles(renderUrl, SEED_A);

@@ -105,6 +105,8 @@ export function planBootstrap(input: PlanInput): Step[] {
   steps.push(
     // The migrator owns the database, and so (Postgres 15+) the public schema.
     { label: "database owner is app_migrator", sql: `ALTER DATABASE ${db} OWNER TO app_migrator` },
+    // A platform may give schema public to its admin explicitly (Render does) instead of to pg_database_owner.
+    { label: "public schema owner is app_migrator", sql: "ALTER SCHEMA public OWNER TO app_migrator" },
     { label: "app_runtime can use schema public", sql: "GRANT USAGE ON SCHEMA public TO app_runtime" },
     {
       label: "default table privileges for app_runtime",

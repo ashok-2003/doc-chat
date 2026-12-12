@@ -126,10 +126,18 @@ async function main(): Promise<void> {
     running = await startRender(config, log);
   } catch (error) {
     // The message can carry connection details or SQL text; only our own RoleBootstrapError messages are safe to print.
-    const e = error as { name?: unknown; code?: unknown; message?: unknown };
+    const e = error as { name?: unknown; code?: unknown; message?: unknown; cause?: unknown };
     const safe = e.name === "RoleBootstrapError" && typeof e.message === "string" ? e.message : "";
+    // A failed migration arrives wrapped (drizzle's "Failed query"); the Postgres error is its cause. A server error's
+    // code and message name an object or a privilege, never a password, so they are logged to make a boot failure fixable.
+    const cause = e.cause as { code?: unknown; message?: unknown; severity?: unknown } | undefined;
+    const pgError = typeof cause?.code === "string" && typeof cause.severity === "string" ? cause : undefined;
     log.error(
-      { errName: String(e.name), errCode: typeof e.code === "string" ? e.code : undefined },
+      {
+        errName: String(e.name),
+        errCode: typeof e.code === "string" ? e.code : pgError ? String(pgError.code) : undefined,
+        ...(pgError && { pgMessage: String(pgError.message).replace(/\w+:\/\/[^@\s]*@/g, "<redacted>@") }),
+      },
       `boot failed ${safe}`.trim(),
     );
     process.exit(1);
