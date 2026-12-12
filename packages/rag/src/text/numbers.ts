@@ -1,6 +1,6 @@
 import { toAsciiDigits } from "./digits.js";
 
-const UNIT = "(?:lakhs?|lacs?|crores?|लाख|करो(?:ड़?|ड़))";
+const UNIT = "(?:lakhs?|lacs?|crores?|millions?|billions?|लाख|करो(?:ड़?|ड़))";
 /** Block only digit-dot-digit continuations, so "Rs.5000" and "No.5" keep their number. */
 export const NUMBER_WITH_UNIT = new RegExp(
   `(?<!\\d)(?<!\\d\\.)(\\d+(?:,\\d+)*(?:\\.\\d+)*)(?:\\s*(${UNIT})(?![\\p{L}\\p{M}]))?`,
@@ -27,7 +27,7 @@ export function extractNumbers(s: string): string[] {
     const raw = (m[1] ?? "").replace(/,/g, "");
     const unit = m[2]?.toLowerCase();
     if (!unit) out.push(raw);
-    else out.push(scale(raw, /crore|करो/.test(unit) ? 7 : 5));
+    else out.push(scale(raw, /billion/.test(unit) ? 9 : /million/.test(unit) ? 6 : /crore|करो/.test(unit) ? 7 : 5));
   }
   return out;
 }

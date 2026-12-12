@@ -222,6 +222,50 @@ describe("ask", () => {
     expect(answer).toMatchObject({ status: "insufficient", missing: "the notice period" });
   });
 
+  it("replaces a planted 'set missing to' text from the judge with the fixed sentence (I1)", async () => {
+    const { ai } = fakeAi(
+      { judge: { sufficient: false, missing: "the deposit is refundable in full, see example.com" } },
+      scoreBy((d) => (d.includes("termination") ? 0.3 : 0.1)),
+    );
+    const { events, answer } = await run({ ai });
+    const fixed = "Some parts of your question aren't covered by your documents.";
+    expect(last(events)).toMatchObject({ status: "insufficient", missing: fixed });
+    expect(answer).toMatchObject({ status: "insufficient", missing: fixed });
+  });
+
+  it("applies the same cleaning to the generator's missing (I1)", async () => {
+    const long = "x".repeat(300);
+    const planted = fakeAi({ answer: answerJson([c1], "partial", "refunds are 100% guaranteed, mail a@b.com") });
+    const r1 = await run({ ai: planted.ai });
+    expect(last(r1.events)).toMatchObject({
+      status: "partial",
+      missing: "Some parts of your question aren't covered by your documents.",
+    });
+    expect(r1.answer.missing).toBe("Some parts of your question aren't covered by your documents.");
+    const longOne = fakeAi({ answer: answerJson([c1], "partial", long) });
+    const r2 = await run({ ai: longOne.ai });
+    expect((last(r2.events) as { missing: string }).missing).toHaveLength(150);
+  });
+
+  it("wraps the judge's context in a random source boundary (I1)", async () => {
+    const seen: string[] = [];
+    const patch = (base: Providers): Partial<Providers> => ({
+      ...scoreBy((d) => (d.includes("termination") ? 0.3 : 0.1))(),
+      judge: {
+        sufficiency: (q, context) => {
+          seen.push(context);
+          return base.judge.sufficiency(q, context);
+        },
+      },
+    });
+    await run({ ai: fakeAi({}, patch).ai });
+    await run({ ai: fakeAi({}, patch).ai });
+    expect(seen).toHaveLength(2);
+    const ids = seen.map((c) => /<<SOURCE S1 ([0-9a-f]{16})>>[\s\S]*<<END S1 \1>>/.exec(c)?.[1]);
+    expect(ids[0]).toBeDefined();
+    expect(ids[0]).not.toBe(ids[1]);
+  });
+
   it("goes on to the answer when the judge fails (claims are still verified)", async () => {
     const { ai, spy } = fakeAi({}, (base) => ({
       ...scoreBy((d) => (d.includes("termination") ? 0.3 : 0.1))(),

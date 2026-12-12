@@ -6,6 +6,7 @@ import { citations, conversations, messages } from "../schema.js";
 import type { UserTx } from "../with-user.js";
 
 export type StoredClaim = { text: string; citations: number[] };
+export type PartlyNote = { title: string; searchablePages: number; totalPages: number };
 export type StoredCitation = Omit<CitationDto, "available" | "title" | "flagged">;
 
 export async function createConversation(tx: UserTx, title: string): Promise<{ id: string }> {
@@ -48,7 +49,7 @@ export async function saveUserMessage(tx: UserTx, conversationId: string, text: 
 }
 
 /**
- * Stores an answer: content JSON { claims, missing } and one citations row per citation number. The cited documents
+ * Stores an answer: content JSON { claims, missing, partlySearchable } and one citations row per citation number. The cited documents
  * are locked (FOR SHARE) first, so a concurrent delete waits and then redacts this answer like any other. If one of
  * them is already gone (deleted while the answer was written), the answer is stored the way deleteDocument leaves
  * such answers: status "source_deleted", no content, no citations.
@@ -61,6 +62,8 @@ export async function saveAnswer(
     claims: StoredClaim[];
     missing: string | null;
     citations: StoredCitation[];
+    /** Documents that were only partly searchable when this was answered, shown again after a reload. */
+    partlySearchable?: PartlyNote[];
   },
 ): Promise<string> {
   const id = randomUUID();
@@ -79,7 +82,9 @@ export async function saveAnswer(
     conversationId: a.conversationId,
     userId: tx.userId,
     role: "assistant",
-    content: sourceGone ? null : JSON.stringify({ claims: a.claims, missing: a.missing }),
+    content: sourceGone
+      ? null
+      : JSON.stringify({ claims: a.claims, missing: a.missing, partlySearchable: a.partlySearchable ?? [] }),
     status: sourceGone ? "source_deleted" : a.status,
   });
   if (!sourceGone && a.citations.length > 0) {
@@ -101,21 +106,27 @@ type CitationRow = StoredCitation & {
 };
 
 /** An answer's stored content; text that is not answer JSON is shown as is. */
-function parseAnswer(content: string | null): { text: string | null; claims: StoredClaim[]; missing: string | null } {
-  if (content === null) return { text: null, claims: [], missing: null };
+function parseAnswer(content: string | null): {
+  text: string | null;
+  claims: StoredClaim[];
+  missing: string | null;
+  partlySearchable: PartlyNote[];
+} {
+  if (content === null) return { text: null, claims: [], missing: null, partlySearchable: [] };
   try {
-    const v = JSON.parse(content) as { claims?: unknown; missing?: unknown };
+    const v = JSON.parse(content) as { claims?: unknown; missing?: unknown; partlySearchable?: unknown };
     if (Array.isArray(v.claims)) {
       return {
         text: null,
         claims: v.claims as StoredClaim[],
         missing: typeof v.missing === "string" ? v.missing : null,
+        partlySearchable: Array.isArray(v.partlySearchable) ? (v.partlySearchable as PartlyNote[]) : [],
       };
     }
   } catch {
     // not answer JSON
   }
-  return { text: content, claims: [], missing: null };
+  return { text: content, claims: [], missing: null, partlySearchable: [] };
 }
 
 /**
@@ -155,7 +166,10 @@ export async function listMessages(tx: UserTx, conversationId: string): Promise<
 
   return rowsOfMessages.map((m) => {
     const cited = byMessage.get(m.id) ?? [];
-    const answer = m.role === "assistant" ? parseAnswer(m.content) : { text: m.content, claims: [], missing: null };
+    const answer =
+      m.role === "assistant"
+        ? parseAnswer(m.content)
+        : { text: m.content, claims: [], missing: null, partlySearchable: [] };
     const replacedBy = cited.find((c) => c.superseded && c.versionNo !== null);
     return {
       id: m.id,
@@ -164,6 +178,7 @@ export async function listMessages(tx: UserTx, conversationId: string): Promise<
       text: answer.text,
       claims: answer.claims,
       missing: answer.missing,
+      partlySearchable: answer.partlySearchable,
       citations: cited.map((c) => ({
         n: c.n,
         documentId: c.documentId,

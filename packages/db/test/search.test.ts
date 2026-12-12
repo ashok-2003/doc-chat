@@ -371,7 +371,8 @@ describe("neighborChunks, chunksByKeys, partlySearchable", () => {
   });
 });
 
-describe("performance", () => {
+// Timing tests are noisy on shared machines: run them with RUN_PERF=1 (the optional `perf` CI job does).
+describe.skipIf(!process.env.RUN_PERF)("performance", () => {
   // Exact scan under row-level security (no index is usable), after one warm-up query; median of 5 runs.
   const measure = async (asUser: string, text: string): Promise<number[]> => {
     const run = (): Promise<SearchCandidate[]> =>

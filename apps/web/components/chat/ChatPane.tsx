@@ -22,6 +22,7 @@ function liveMessage(): MessageDto {
     text: null,
     claims: [],
     missing: null,
+    partlySearchable: [],
     citations: [],
     replaced: null,
     createdAt: new Date().toISOString(),
@@ -56,7 +57,11 @@ function apply(live: Live, e: SseEvent): Live {
       return { ...live, message: { ...m, claims } };
     }
     case "done":
-      return { ...live, done: true, message: { ...m, status: e.status, missing: e.missing } };
+      return {
+        ...live,
+        done: true,
+        message: { ...m, status: e.status, missing: e.missing, partlySearchable: e.partlySearchable },
+      };
     case "error":
       return live;
   }

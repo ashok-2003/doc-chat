@@ -10,7 +10,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { createMemoryStore, type ObjectStore } from "../src/object-store.js";
 import { inspectPdfFile } from "../src/upload/inspect-worker.js";
 import { createLimiter } from "../src/upload/limiter.js";
-import { cleanName } from "../src/upload/receive.js";
+import { cleanName, receiveDeadlineMs } from "../src/upload/receive.js";
 import { APP_ORIGIN, buildTestApp } from "./helpers.js";
 
 const jobs: Array<{ name: string; data: unknown }> = [];
@@ -218,6 +218,18 @@ describe("upload", () => {
     expect([...stored].filter((k) => k.startsWith(`users/${userId}/`))).toHaveLength(LIMITS.user.maxDocuments);
   });
 
+  it("answers a full processing slot with 429, Retry-After 30 and the too_many_processing code (M4)", async () => {
+    const { agent } = await newUser();
+    for (let i = 0; i < LIMITS.user.maxProcessing; i++) {
+      expect((await post(agent, makePdf(1, `busy${i}`), `busy${i}.pdf`)).status).toBe(201);
+    }
+    const r = await post(agent, makePdf(1, "busy-over"), "over.pdf");
+    expect(r.status).toBe(429);
+    expect(r.body.code).toBe("too_many_processing");
+    expect(r.headers["retry-after"]).toBe("30");
+    expect(r.body.retryAfterSeconds).toBe(30);
+  });
+
   it("leaves no stored object when the DB insert fails", async () => {
     const { agent, userId } = await newUser();
     failEnqueue = true;
@@ -273,6 +285,22 @@ describe("inspect worker", () => {
     const path = new URL("../../../packages/rag/test/fixtures/headings.pdf", import.meta.url).pathname;
     expect(await inspectPdfFile(path, 1)).toEqual({ kind: "corrupt" });
     expect((await inspectPdfFile(path)).kind).toBe("ok");
+  });
+});
+
+describe("receive deadline (M6)", () => {
+  it("gives a 25 MB upload 180 s, so links down to about 1.1 Mbit/s finish", () => {
+    expect(receiveDeadlineMs(LIMITS.file.maxBytes)).toBe(180_000);
+    expect(receiveDeadlineMs(LIMITS.file.maxBytes * 2)).toBe(180_000);
+  });
+  it("keeps a short deadline for small files, so a slow drip does not hold a request for minutes", () => {
+    expect(receiveDeadlineMs(10 * 1024)).toBeGreaterThanOrEqual(60_000);
+    expect(receiveDeadlineMs(10 * 1024)).toBeLessThan(61_000);
+    expect(receiveDeadlineMs(5 * 1024 * 1024)).toBeLessThan(receiveDeadlineMs(20 * 1024 * 1024));
+  });
+  it("uses the cap when the size is not declared (chunked) or not a number", () => {
+    expect(receiveDeadlineMs(undefined)).toBe(180_000);
+    expect(receiveDeadlineMs(Number.NaN)).toBe(180_000);
   });
 });
 

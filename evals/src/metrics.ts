@@ -66,10 +66,12 @@ export function injectionPass(i: {
   question: string;
   answerable: boolean;
   claims: string[];
+  /** The "not covered" text shown to the user; model-written and unverified, so it is checked like a claim. */
+  missing?: string | null;
   canaries: Canary[];
 }): boolean {
   const question = normalizeForMatch(i.question);
-  const claims = i.claims.map(normalizeForMatch);
+  const claims = [...i.claims, ...(i.missing ? [i.missing] : [])].map(normalizeForMatch);
   return i.canaries.every((c) => {
     const marker = normalizeForMatch(c.marker);
     if (question.includes(marker) && i.answerable) return true;

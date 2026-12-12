@@ -14,7 +14,17 @@ const HEAD_BYTES = 4096;
 const MAX_NAME_CHARS = 120;
 const MAX_EXT_CHARS = 20;
 const FIELD = "file";
-export const RECEIVE_TIMEOUT_MS = 60_000;
+// The deadline for the whole body grows with the declared size, from 60 s to 180 s for the 25 MB cap (a link of about
+// 1.1 Mbit/s still finishes). It is a deadline for the whole body, not an idle timer, so a client that drips bytes is
+// cut when it passes, and it never exceeds 180 s.
+const RECEIVE_MIN_MS = 60_000;
+const RECEIVE_MAX_MS = 180_000;
+
+export function receiveDeadlineMs(declaredBytes: number | undefined): number {
+  if (declaredBytes === undefined || !Number.isFinite(declaredBytes) || declaredBytes < 0) return RECEIVE_MAX_MS;
+  const share = Math.min(1, declaredBytes / LIMITS.file.maxBytes);
+  return Math.round(RECEIVE_MIN_MS + share * (RECEIVE_MAX_MS - RECEIVE_MIN_MS));
+}
 
 export type ReceivedFile = {
   path: string;
@@ -51,7 +61,11 @@ export function cleanName(raw: string): { fileName: string; title: string } {
 }
 
 /** Streams the one multipart "file" part into `dir`. Throws HttpError: 413 too large, 400 malformed, 422 empty is the caller's. */
-export function receiveFile(req: Request, dir: string, timeoutMs = RECEIVE_TIMEOUT_MS): Promise<ReceivedFile> {
+export function receiveFile(
+  req: Request,
+  dir: string,
+  timeoutMs = receiveDeadlineMs(req.headers["content-length"] ? Number(req.headers["content-length"]) : undefined),
+): Promise<ReceivedFile> {
   return new Promise((resolve, reject) => {
     let parser: busboy.Busboy;
     try {

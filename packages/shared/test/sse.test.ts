@@ -74,6 +74,7 @@ describe("sse", () => {
         text: "t",
         claims: [{ text: "c", citations: [1] }],
         missing: null,
+        partlySearchable: [],
         citations: [{ n: 1, ...citation }],
         replaced: null,
         createdAt: "2026-12-12T00:00:00.000Z",

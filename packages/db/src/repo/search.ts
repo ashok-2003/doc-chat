@@ -198,16 +198,22 @@ export async function chunksByKeys(
   return rows.map(toCandidate);
 }
 
-/** Active documents whose version stats say fewer pages were searchable than the document has. */
+/**
+ * Active documents whose version stats say fewer pages were searchable than the document has; with `documentIds`,
+ * only those documents.
+ */
 export async function partlySearchable(
   tx: UserTx,
+  documentIds?: string[],
 ): Promise<{ title: string; searchablePages: number; totalPages: number }[]> {
   const { rows } = await tx.client.query<{ title: string; searchablePages: number; totalPages: number }>(
     `SELECT d.title, (v.stats #>> '{partial,searchablePages}')::int AS "searchablePages",
             (v.stats #>> '{partial,totalPages}')::int AS "totalPages"
      FROM documents d JOIN document_versions v ON v.id = d.active_version_id
      WHERE (v.stats #>> '{partial,searchablePages}')::int < (v.stats #>> '{partial,totalPages}')::int
+       AND ($1::uuid[] IS NULL OR d.id = ANY($1::uuid[]))
      ORDER BY d.title, d.id`,
+    [documentIds && documentIds.length > 0 ? documentIds : null],
   );
   return rows;
 }

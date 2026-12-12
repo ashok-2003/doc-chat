@@ -48,6 +48,7 @@ export const MessageDtoSchema = z.object({
   text: z.string().nullable(),
   claims: z.array(z.object({ text: z.string(), citations: z.array(z.number()) })),
   missing: z.string().nullable(),
+  partlySearchable: z.array(z.object({ title: z.string(), searchablePages: z.number(), totalPages: z.number() })),
   citations: z.array(CitationDtoSchema),
   replaced: z.object({ versionNo: z.number() }).nullable(),
   createdAt: z.string(),

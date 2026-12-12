@@ -6,6 +6,7 @@ import { SseEventSchema, type SseEvent } from "@doc-chat/shared";
 import { Redis } from "ioredis";
 import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, inject, it } from "vitest";
+import { normalizeForHash, sha256Hex } from "@doc-chat/rag";
 import { createCaches } from "../src/cache.js";
 import { ask } from "../src/chat/ask.js";
 import { seedDocument, seedUser, TERMINATION } from "./seed.js";
@@ -17,6 +18,8 @@ afterAll(async () => {
   await pool.end();
   redis.disconnect();
 });
+
+const SECRET = "test-cache-secret-test-cache-secret";
 
 type Counts = { embed: number; rerank: number; stream: number };
 
@@ -81,7 +84,7 @@ const cites = (events: SseEvent[]) => events.flatMap((e) => (e.type === "citatio
 describe("caches", () => {
   it("a repeated question skips embedding, search and rerank", async () => {
     const { userId } = await seedUser(pool);
-    const caches = createCaches(redis);
+    const caches = createCaches(redis, SECRET);
     const { n, ai } = counting();
     const first = await turn(userId, { ai, caches });
     expect(n).toEqual({ embed: 1, rerank: 1, stream: 1 });
@@ -103,7 +106,7 @@ describe("caches", () => {
 
   it("a cached answer records no AI usage", async () => {
     const { userId } = await seedUser(pool);
-    const caches = createCaches(redis);
+    const caches = createCaches(redis, SECRET);
     const { ai } = counting();
     await turn(userId, { ai, caches });
     const count = async () =>
@@ -115,7 +118,7 @@ describe("caches", () => {
 
   it("any upload, switch or delete makes old entries unreachable", async () => {
     const { userId } = await seedUser(pool);
-    const caches = createCaches(redis);
+    const caches = createCaches(redis, SECRET);
     const { n, ai } = counting();
     await turn(userId, { ai, caches });
     await turn(userId, { ai, caches });
@@ -134,7 +137,7 @@ describe("caches", () => {
 
   it("a deleted document never returns through a cache", async () => {
     const { userId, msa } = await seedUser(pool);
-    const caches = createCaches(redis);
+    const caches = createCaches(redis, SECRET);
     const { ai } = counting();
     const before = await turn(userId, { ai, caches });
     expect(cites(before.events).some((c) => c.documentId === msa.documentId)).toBe(true);
@@ -150,7 +153,7 @@ describe("caches", () => {
 
   it("drops an answer entry whose cited chunks are gone, even under an unchanged revision", async () => {
     const { userId, msa } = await seedUser(pool);
-    const caches = createCaches(redis);
+    const caches = createCaches(redis, SECRET);
     const { n, ai } = counting();
     await turn(userId, { ai, caches });
     // Deactivate without bumping the revision, as a missed bump would.
@@ -166,7 +169,7 @@ describe("caches", () => {
   it("caches are per user", async () => {
     const a = await seedUser(pool);
     const b = await seedUser(pool);
-    const caches = createCaches(redis);
+    const caches = createCaches(redis, SECRET);
     const { n, ai } = counting();
     await turn(a.userId, { ai, caches });
     const forB = await turn(b.userId, { ai, caches });
@@ -178,7 +181,7 @@ describe("caches", () => {
 
   it("Redis holds no document text", async () => {
     const { userId } = await seedUser(pool);
-    const caches = createCaches(redis);
+    const caches = createCaches(redis, SECRET);
     const { ai } = counting();
     await turn(userId, { ai, caches });
     await turn(userId, { ai, caches, first: false });
@@ -197,7 +200,7 @@ describe("caches", () => {
 
   it("follow-up turns never use the answer cache", async () => {
     const { userId } = await seedUser(pool);
-    const caches = createCaches(redis);
+    const caches = createCaches(redis, SECRET);
     const { n, ai } = counting();
     await turn(userId, { ai, caches });
     const follow = await turn(userId, { ai, caches, first: false });
@@ -217,7 +220,7 @@ describe("caches", () => {
       enableOfflineQueue: false,
     });
     const codes: string[] = [];
-    const caches = createCaches(broken, (c) => codes.push(c));
+    const caches = createCaches(broken, SECRET, (c) => codes.push(c));
     const { n, ai } = counting();
     const r = await turn(userId, { ai, caches });
     expect(r.result.status).toBe("answered");
@@ -228,7 +231,7 @@ describe("caches", () => {
 
   it("another user's cached message id is never copied", async () => {
     const a = await seedUser(pool);
-    const caches = createCaches(redis);
+    const caches = createCaches(redis, SECRET);
     const { ai } = counting();
     const first = await turn(a.userId, { ai, caches });
     const stranger = randomUUID();
@@ -241,5 +244,45 @@ describe("caches", () => {
     const r = await turn(stranger, { ai: ai2, caches });
     expect(n.stream + n.embed).toBeGreaterThan(0);
     expect(cites(r.events)).toEqual([]);
+  });
+
+  describe("keys (M2, M8)", () => {
+    const key = (userId: string, question: string) => ({ userId, rev: 1, question, documentIds: [] as string[] });
+
+    it("does not share retrieval or answer entries between questions that differ only in case (M2)", async () => {
+      const userId = randomUUID();
+      const caches = createCaches(redis, SECRET);
+      const id = randomUUID();
+      await caches.answer.set(key(userId, "What does clause 5(a) say?"), id);
+      await caches.retrieval.set(key(userId, "What does clause 5(a) say?"), [
+        { versionId: id, ordinal: 0, contentHash: "h", rrf: 0.5, rerank: null },
+      ]);
+      expect(await caches.answer.get(key(userId, "What does clause 5(a) say?"))).toBe(id);
+      expect(await caches.answer.get(key(userId, "What does clause 5(A) say?"))).toBeNull();
+      expect(await caches.retrieval.get(key(userId, "What does clause 5(A) say?"))).toBeNull();
+    });
+
+    it("may still share the query embedding between case variants (M2)", async () => {
+      const userId = randomUUID();
+      const caches = createCaches(redis, SECRET);
+      await caches.queryEmbedding.set(userId, "Late Fee", "m", [0.1, 0.2]);
+      expect(await caches.queryEmbedding.get(userId, "late fee", "m")).toEqual([0.1, 0.2]);
+    });
+
+    it("keys the question with an HMAC under the server secret, not a plain SHA-256 (M8)", async () => {
+      const userId = randomUUID();
+      const question = "What is the termination fee?";
+      const caches = createCaches(redis, SECRET);
+      await caches.answer.set(key(userId, question), randomUUID());
+      await caches.queryEmbedding.set(userId, question, "m", [1]);
+      const keys = await redis.keys(`*${userId}*`);
+      expect(keys.length).toBeGreaterThanOrEqual(2);
+      const plain = [question, question.toLowerCase()].map((q) => sha256Hex(normalizeForHash(q)));
+      for (const k of keys) for (const h of plain) expect(k).not.toContain(h);
+      // A different secret reaches nothing.
+      const other = createCaches(redis, "another-secret-another-secret-123456");
+      expect(await other.answer.get(key(userId, question))).toBeNull();
+      expect(await caches.answer.get(key(userId, question))).not.toBeNull();
+    });
   });
 });

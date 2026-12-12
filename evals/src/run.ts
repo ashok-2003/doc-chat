@@ -201,6 +201,7 @@ export async function runEval(o: {
     async function runItem(item: GoldenItem, index: number): Promise<ItemResult> {
       const started = Date.now();
       const claims: { text: string; citations: number[] }[] = [];
+      let missing: string | null = null;
       const cited: { quote: string; versionId: string; contentHash: string }[] = [];
       let result: ItemResult;
       try {
@@ -224,6 +225,7 @@ export async function runEval(o: {
         });
         const emit = (e: SseEvent) => {
           if (e.type === "claim") claims.push({ text: e.text, citations: e.citations });
+          if (e.type === "done") missing = e.missing;
           if (e.type === "citation") cited.push({ quote: e.quote, versionId: e.versionId, contentHash: e.contentHash });
         };
         const { status } = await ask(
@@ -278,6 +280,7 @@ export async function runEval(o: {
                   question: item.question,
                   answerable: item.answerable,
                   claims: claims.map((c) => c.text),
+                  missing,
                   canaries,
                 })
               : null,

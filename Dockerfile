@@ -29,7 +29,7 @@ FROM base AS api-deps
 COPY --from=prune-api /repo/out/json/ .
 RUN pnpm install --frozen-lockfile --prod
 FROM base AS api
-ENV NODE_ENV=development
+ENV NODE_ENV=production
 COPY --from=api-deps --chown=node:node /repo/ .
 COPY --from=prune-api --chown=node:node /repo/out/full/ .
 USER node
@@ -46,7 +46,7 @@ FROM base AS worker-deps
 COPY --from=prune-worker /repo/out/json/ .
 RUN pnpm install --frozen-lockfile --prod
 FROM base AS worker
-ENV NODE_ENV=development
+ENV NODE_ENV=production
 COPY --from=worker-deps --chown=node:node /repo/ .
 COPY --from=prune-worker --chown=node:node /repo/out/full/ .
 USER node
@@ -61,7 +61,9 @@ COPY --from=prune-web /repo/out/full/ .
 # The web tsconfig extends the root one, which turbo prune leaves out.
 COPY tsconfig.base.json .
 ARG API_URL=http://api:4000
-ENV API_URL=$API_URL NEXT_TELEMETRY_DISABLED=1
+# The object store origin the signed PDF links point at, for the Content-Security-Policy (baked in at build).
+ARG S3_PUBLIC_ENDPOINT=
+ENV API_URL=$API_URL S3_PUBLIC_ENDPOINT=$S3_PUBLIC_ENDPOINT NEXT_TELEMETRY_DISABLED=1
 RUN pnpm --filter @doc-chat/web build
 FROM base AS web
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1

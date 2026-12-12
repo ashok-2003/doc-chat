@@ -2,9 +2,13 @@
 // asked as the first turn of a conversation.
 //
 // Rules: every key carries the user id, and (retrieval, answer) the corpus revision, which every activate and delete
-// bumps, so a change makes old entries unreachable (they expire by TTL). Keys hold hashes only, never question text.
+// bumps, so a change makes old entries unreachable (they expire by TTL). Keys hold hashes only, never question text:
+// the question is keyed by an HMAC under a server secret, so a Redis dump cannot be checked against guessed questions.
+// Retrieval and answer keys keep the question's case ("5(a)" and "5(A)" can be different things); only the query
+// embedding, which does not depend on a document's wording, folds case.
 // Values hold ids, vectors and scores only: never document text, titles, questions or file names. A Redis failure
 // never fails the caller: a get reads as a miss, a set is skipped, and only the error code is logged.
+import { createHmac } from "node:crypto";
 import { normalizeForHash, sha256Hex } from "@doc-chat/rag";
 import { RAG } from "@doc-chat/shared";
 import type { Redis } from "ioredis";
@@ -15,10 +19,7 @@ export type CachedHit = { versionId: string; ordinal: number; contentHash: strin
 
 export type CacheLog = (code: string) => void;
 
-const hashQuestion = (q: string): string => sha256Hex(normalizeForHash(q.toLowerCase()));
 const hashIds = (ids: string[]): string => sha256Hex([...new Set(ids)].sort().join(","));
-const scopeOf = (k: RetrievalKey): string =>
-  `${k.userId}:${k.rev}:${hashQuestion(k.question)}:${hashIds(k.documentIds)}`;
 
 const isNumber = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const isHit = (v: unknown): v is CachedHit => {
@@ -38,10 +39,20 @@ const errorCode = (e: unknown): string => {
   return typeof c === "string" ? c : ((e as { name?: unknown } | null)?.name as string | undefined) || "unknown";
 };
 
+/** `secret` is a server secret (the cookie secret); it only keys the hashes and never leaves the process. */
 export function createCaches(
   redis: Redis,
+  secret: string,
   onError: CacheLog = (code) => console.warn(JSON.stringify({ msg: "cache error", code })),
 ) {
+  const hmacKey = createHmac("sha256", secret).update("doc-chat cache key v1").digest();
+  const hashQuestion = (q: string, foldCase: boolean): string =>
+    createHmac("sha256", hmacKey)
+      .update(normalizeForHash(foldCase ? q.toLowerCase() : q))
+      .digest("hex");
+  const scopeOf = (k: RetrievalKey): string =>
+    `${k.userId}:${k.rev}:${hashQuestion(k.question, false)}:${hashIds(k.documentIds)}`;
+
   async function read(key: string): Promise<string | null> {
     try {
       return await redis.get(key);
@@ -66,7 +77,8 @@ export function createCaches(
     }
   };
 
-  const qeKey = (userId: string, question: string, model: string) => `qe:${userId}:${hashQuestion(question)}:${model}`;
+  const qeKey = (userId: string, question: string, model: string) =>
+    `qe:${userId}:${hashQuestion(question, true)}:${model}`;
   const rtKey = (k: RetrievalKey) => `rt:${scopeOf(k)}`;
   const ansKey = (k: RetrievalKey) => `ans:${scopeOf(k)}`;
 

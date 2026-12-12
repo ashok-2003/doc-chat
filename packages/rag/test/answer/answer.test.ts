@@ -5,6 +5,7 @@ import {
   ClaimStreamError,
   ClaimStreamParser,
   decideGate,
+  extractNumbers,
   newBoundary,
   verifyClaim,
   type RawClaim,
@@ -151,5 +152,32 @@ describe("buildAnswerPrompt", () => {
   it("newBoundary is 16 random hex chars", () => {
     expect(newBoundary()).toMatch(/^[0-9a-f]{16}$/);
     expect(newBoundary()).not.toBe(newBoundary());
+  });
+});
+
+describe("verifyClaim: quotes that cut a unit or suffix off a number (C1)", () => {
+  it("rejects a quote that drops the lakh unit, accepts the full one", () => {
+    const src = unitOf("The termination fee is ₹5 lakh payable on exit.");
+    expect(verifyClaim(claim("The fee is ₹5.", "The termination fee is ₹5"), src)).toBeNull();
+    expect(verifyClaim(claim("The fee is ₹5 lakh.", "The termination fee is ₹5 lakh"), src)).not.toBeNull();
+  });
+  it("rejects a truncated ID, accepts the whole ID", () => {
+    const src = unitOf("Invoice INV-2024-0042 is overdue by 30 days.");
+    expect(verifyClaim(claim("Invoice INV-2024", "Invoice INV-2024"), src)).toBeNull();
+    expect(verifyClaim(claim("Invoice INV-2024-0042", "Invoice INV-2024-0042"), src)).not.toBeNull();
+  });
+  it("rejects a quote that drops million, accepts the full amount", () => {
+    const src = unitOf("The fee is USD 5 million per year.");
+    expect(verifyClaim(claim("The fee is USD 5 per year.", "The fee is USD 5"), src)).toBeNull();
+    expect(verifyClaim(claim("The fee is USD 5 million.", "The fee is USD 5 million"), src)).not.toBeNull();
+  });
+  it("rejects a quote that drops the percent sign, accepts it with the sign", () => {
+    const src = unitOf("Interest accrues at 18% per annum.");
+    expect(verifyClaim(claim("It accrues at 18.", "Interest accrues at 18"), src)).toBeNull();
+    expect(verifyClaim(claim("It accrues at 18%.", "Interest accrues at 18%"), src)).not.toBeNull();
+  });
+  it("treats million and billion as multipliers", () => {
+    expect(extractNumbers("USD 5 million")).toEqual(["5000000"]);
+    expect(extractNumbers("2.5 billion")).toEqual(["2500000000"]);
   });
 });
