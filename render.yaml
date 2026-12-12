@@ -36,10 +36,10 @@ services:
         value: "1"
       - key: DB_POOL_MAX
         value: "5"
-      # Render's edge is Cloudflare, which puts the real client address in this header; without it every visitor would
-      # share one rate-limit key (the edge proxy's address).
+      # Render's edge is Cloudflare. It rejects a client-sent CF-Connecting-IP (error 1000) and does not pass its own on;
+      # True-Client-IP carries the client address. Without it every visitor shares one rate-limit key (the proxy's).
       - key: CLIENT_IP_HEADER
-        value: cf-connecting-ip
+        value: true-client-ip
       - key: S3_BUCKET
         value: doc-chat-files
       - key: S3_REGION

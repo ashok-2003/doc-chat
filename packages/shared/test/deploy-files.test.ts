@@ -42,7 +42,7 @@ describe("deploy files", () => {
     }
   });
   it("render.yaml reads the client address from Cloudflare's header, so rate limits key on the visitor", () => {
-    expect(read("render.yaml")).toMatch(/- key: CLIENT_IP_HEADER\n {8}value: cf-connecting-ip\n/);
+    expect(read("render.yaml")).toMatch(/- key: CLIENT_IP_HEADER\n {8}value: true-client-ip\n/);
   });
   it("render.yaml sizes the upload-inspection threads for 512 MB", () => {
     const blueprint = read("render.yaml");
