@@ -212,18 +212,53 @@ function explain(error: unknown, step: string): Error {
   return new RoleBootstrapError(`Role bootstrap failed at step "${step}" (${cause})`);
 }
 
+const BOOT_LOCK_KEY = 7_361_904_553; // not ensureRoles' own key: that one is taken on another connection inside this lock
+
 /**
- * Row-level security only protects users if the runtime role cannot skip it. Throws when the role behind `runtimeUrl` is a
- * superuser, has BYPASSRLS, or owns a table in schema public (an owner is exempt from RLS unless it is forced, and can
- * drop the policies).
+ * Runs `work` while holding a session-level advisory lock on the database behind `adminUrl`. A deploy can run the old and
+ * the new instance side by side; their whole boot-time setup (roles, migrations, grants) must not overlap. The lock is
+ * released, and the dedicated connection closed, when `work` finishes or throws.
+ */
+export async function withBootLock<T>(adminUrl: string, work: () => Promise<T>): Promise<T> {
+  const client = new pg.Client({ connectionString: adminUrl });
+  await client.connect();
+  try {
+    await client.query("SELECT pg_advisory_lock($1)", [BOOT_LOCK_KEY]);
+    try {
+      return await work();
+    } finally {
+      await client.query("SELECT pg_advisory_unlock($1)", [BOOT_LOCK_KEY]).catch(() => {});
+    }
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
+
+/**
+ * Row-level security only protects users if the runtime role cannot skip it. Throws when the role behind `runtimeUrl`
+ * is a superuser, has BYPASSRLS, is a member of any role (SET ROLE would reach that role's rights), or owns the database,
+ * a schema, or a relation (table, view, sequence, ...) or function in schema public (an owner is exempt from RLS unless
+ * it is forced, and can drop the policies).
  */
 export async function assertRuntimeRoleIsolated(runtimeUrl: string): Promise<void> {
   const client = new pg.Client({ connectionString: runtimeUrl });
   await client.connect();
   try {
-    const { rows } = await client.query<{ rolsuper: boolean; rolbypassrls: boolean; owned: string }>(
+    const { rows } = await client.query<{
+      rolsuper: boolean;
+      rolbypassrls: boolean;
+      memberships: number;
+      relations: number;
+      functions: number;
+      schemas: number;
+      owns_db: boolean;
+    }>(
       `SELECT r.rolsuper, r.rolbypassrls,
-              (SELECT count(*) FROM pg_tables t WHERE t.schemaname = 'public' AND t.tableowner = current_user) AS owned
+              (SELECT count(*)::int FROM pg_auth_members m WHERE m.member = r.oid) AS memberships,
+              (SELECT count(*)::int FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relowner = r.oid) AS relations,
+              (SELECT count(*)::int FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proowner = r.oid) AS functions,
+              (SELECT count(*)::int FROM pg_namespace n WHERE n.nspowner = r.oid) AS schemas,
+              EXISTS (SELECT 1 FROM pg_database d WHERE d.datname = current_database() AND d.datdba = r.oid) AS owns_db
          FROM pg_roles r WHERE r.rolname = current_user`,
     );
     const role = rows[0];
@@ -231,7 +266,11 @@ export async function assertRuntimeRoleIsolated(runtimeUrl: string): Promise<voi
     const problems = [
       role.rolsuper && "is a superuser",
       role.rolbypassrls && "has BYPASSRLS",
-      Number(role.owned) > 0 && `owns ${role.owned} table(s) in schema public`,
+      role.memberships > 0 && `is a member of ${role.memberships} role(s)`,
+      role.owns_db && "owns the database",
+      role.schemas > 0 && `owns ${role.schemas} schema(s)`,
+      role.relations > 0 && `owns ${role.relations} relation(s) in schema public`,
+      role.functions > 0 && `owns ${role.functions} function(s) in schema public`,
     ].filter(Boolean);
     if (problems.length > 0)
       throw new RoleBootstrapError(

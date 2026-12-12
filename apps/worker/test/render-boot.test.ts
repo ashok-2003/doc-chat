@@ -7,11 +7,25 @@ import { join } from "node:path";
 import { startBareDatabase, startTestRedis } from "@doc-chat/db/testing";
 import pg from "pg";
 import { pino } from "pino";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createServer as createHttpServer } from "node:http";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PDF_LIMITS, pdfLimitsFromEnv } from "../src/pdf-isolate.js";
 import { ingestConcurrency } from "../src/boss.js";
 import { RenderConfigError, renderConfig } from "../src/render-config.js";
-import { startRender } from "../src/render.js";
+import { closeServer, startRender } from "../src/render.js";
+
+// Counts every PgBoss the process builds (and how it was configured), keeping the real behaviour.
+const bossOptions = vi.hoisted(() => [] as Array<Record<string, unknown>>);
+vi.mock("pg-boss", async (original) => {
+  const real = await original<typeof import("pg-boss")>();
+  class Counted extends real.PgBoss {
+    constructor(options: ConstructorParameters<typeof real.PgBoss>[0]) {
+      super(options);
+      bossOptions.push(options as Record<string, unknown>);
+    }
+  }
+  return { ...real, PgBoss: Counted };
+});
 
 const SEED = "render-test-seed-".padEnd(32, "x");
 const good: NodeJS.ProcessEnv = {
@@ -156,16 +170,48 @@ describe("startRender", () => {
       expect((await fetch(`${base}/api/nope`)).headers.get("content-type")).toMatch(/json/);
       // the API reads and writes users as the runtime role
       expect((await fetch(`${base}/api/me`)).status).toBe(200);
-      // the queue is the worker's: one pg-boss in the process
-      const client = new pg.Client({ connectionString: admin.adminUrl });
-      await client.connect();
-      const { rows } = await client.query("select count(*)::int as n from pgboss.queue");
-      await client.end();
-      expect(rows[0].n).toBeGreaterThanOrEqual(2);
     } finally {
       await running.stop();
     }
   }, 120_000);
+
+  it("builds one long-lived pg-boss (the worker's, which the API enqueues on), not a second one for the API", async () => {
+    bossOptions.length = 0;
+    const running = await startRender(renderConfig(await env()), silent);
+    try {
+      // migrate() builds a short-lived one with migrate: true; the API's own queue (startQueue) would be a second one
+      // with migrate: false and no scheduling.
+      const serving = bossOptions.filter((o) => o.migrate === false);
+      expect(serving).toHaveLength(1);
+      expect(serving[0]).toMatchObject({ schedule: true });
+    } finally {
+      await running.stop();
+    }
+  }, 120_000);
+
+  it("two boots at once on a fresh database both succeed and migrate once", async () => {
+    const fresh = await startBareDatabase();
+    try {
+      const base = await env();
+      const boot = async () =>
+        startRender(renderConfig({ ...base, DATABASE_URL: fresh.adminUrl, PORT: String(await freePort()) }), silent);
+      const [a, b] = await Promise.all([boot(), boot()]);
+      await Promise.all([a.stop(), b.stop()]);
+      const client = new pg.Client({ connectionString: fresh.adminUrl });
+      await client.connect();
+      try {
+        const { rows } = await client.query(
+          "select count(*)::int as n, count(distinct hash)::int as d from drizzle.__drizzle_migrations",
+        );
+        expect(rows[0].n).toBeGreaterThan(0);
+        expect(rows[0].n).toBe(rows[0].d);
+      } finally {
+        await client.end();
+      }
+    } finally {
+      await fresh.stop();
+    }
+  }, 180_000);
 
   it("refuses to start when the runtime role could skip row-level security", async () => {
     const first = await startRender(renderConfig(await env()), silent);
@@ -182,4 +228,29 @@ describe("startRender", () => {
       await client.end();
     }
   }, 120_000);
+});
+
+describe("closeServer", () => {
+  it("finishes while an SSE-style response is still open", async () => {
+    const server = createHttpServer((_req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(": hello\n\n"); // never ended
+    });
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const { port } = server.address() as { port: number };
+    const response = await fetch(`http://127.0.0.1:${port}/`);
+    const started = Date.now();
+    await closeServer(server, 200);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(150);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    await response.body?.cancel().catch(() => {});
+  });
+
+  it("returns at once when nothing is open", async () => {
+    const server = createHttpServer();
+    await new Promise<void>((resolve) => server.listen(0, resolve));
+    const started = Date.now();
+    await closeServer(server, 10_000);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
 });

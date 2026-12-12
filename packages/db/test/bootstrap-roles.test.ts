@@ -115,6 +115,68 @@ describe("assertRuntimeRoleIsolated", () => {
     }
   });
 
+  it("rejects a role that is a member of another role", async () => {
+    const urls = await ensureRoles(adminUrl, SEED_A);
+    await admin((c) => c.query("grant app_migrator to app_runtime"));
+    try {
+      await expect(assertRuntimeRoleIsolated(urls.runtimeUrl)).rejects.toThrow(/member of/);
+    } finally {
+      await admin((c) => c.query("revoke app_migrator from app_runtime"));
+    }
+  });
+
+  it.each([
+    [
+      "a view",
+      "create view public.v_owned as select 1 as x",
+      "alter view public.v_owned owner to app_runtime",
+      "drop view public.v_owned",
+      /relation/,
+    ],
+    [
+      "a sequence",
+      "create sequence public.s_owned",
+      "alter sequence public.s_owned owner to app_runtime",
+      "drop sequence public.s_owned",
+      /relation/,
+    ],
+    [
+      "a function",
+      "create function public.f_owned() returns int language sql as 'select 1'",
+      "alter function public.f_owned() owner to app_runtime",
+      "drop function public.f_owned()",
+      /function/,
+    ],
+    [
+      "a schema",
+      "create schema sch_owned",
+      "alter schema sch_owned owner to app_runtime",
+      "drop schema sch_owned",
+      /schema/,
+    ],
+  ])("rejects a role that owns %s", async (_name, create, chown, drop, expected) => {
+    const urls = await ensureRoles(adminUrl, SEED_A);
+    await admin(async (c) => {
+      await c.query(create);
+      await c.query(chown);
+    });
+    try {
+      await expect(assertRuntimeRoleIsolated(urls.runtimeUrl)).rejects.toThrow(expected);
+    } finally {
+      await admin((c) => c.query(drop));
+    }
+  });
+
+  it("rejects a role that owns the database", async () => {
+    const urls = await ensureRoles(adminUrl, SEED_A);
+    await admin((c) => c.query("alter database doc_chat owner to app_runtime"));
+    try {
+      await expect(assertRuntimeRoleIsolated(urls.runtimeUrl)).rejects.toThrow(/owns the database/);
+    } finally {
+      await admin((c) => c.query("alter database doc_chat owner to app_migrator"));
+    }
+  });
+
   it("rejects a role that owns a public table", async () => {
     const urls = await ensureRoles(adminUrl, SEED_A);
     await admin(async (c) => {

@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 import { createApp } from "@doc-chat/api/app";
 import { createS3Store } from "@doc-chat/api/object-store";
 import { BACKGROUND_RETRY, createProviders, createSpendGuard, createTracer } from "@doc-chat/ai";
-import { assertRuntimeRoleIsolated, createPool, ensureRoles, migrate } from "@doc-chat/db";
+import { assertRuntimeRoleIsolated, createPool, ensureRoles, migrate, withBootLock } from "@doc-chat/db";
 import { Redis } from "ioredis";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -19,6 +19,21 @@ import { pino, type Logger } from "pino";
 import { startWorker } from "./boss.js";
 import { pgCode } from "./errors.js";
 import { renderConfig, RenderConfigError, type RenderConfig } from "./render-config.js";
+
+/**
+ * Stops accepting connections, closes idle ones, and after `graceMs` cuts the rest (an answer stream can stay open for
+ * minutes; the worker and the pools must not wait for it until the platform kills the process).
+ */
+export async function closeServer(server: Server, graceMs = 10_000): Promise<void> {
+  const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+  server.closeIdleConnections();
+  const timer = setTimeout(() => server.closeAllConnections(), graceMs);
+  try {
+    await closed;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export type RunningRender = { port: number; stop(): Promise<void> };
 
@@ -29,10 +44,14 @@ export async function startRender(config: RenderConfig, log: Logger): Promise<Ru
     closers.length = 0;
   };
   try {
-    const urls = await ensureRoles(config.adminUrl, config.seed);
-    log.info("database roles ready");
-    await migrate(urls.migratorUrl);
-    log.info("migrations applied");
+    // The old and the new instance of a deploy can boot side by side: roles, migrations and grants run one boot at a time.
+    const urls = await withBootLock(config.adminUrl, async () => {
+      const roles = await ensureRoles(config.adminUrl, config.seed);
+      log.info("database roles ready");
+      await migrate(roles.migratorUrl);
+      log.info("migrations applied");
+      return roles;
+    });
     await assertRuntimeRoleIsolated(urls.runtimeUrl);
 
     const api = config.apiConfig(urls);
@@ -80,7 +99,7 @@ export async function startRender(config: RenderConfig, log: Logger): Promise<Ru
       const s = app.listen(config.port, () => resolve(s));
       s.once("error", reject);
     });
-    closers.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+    closers.push(() => closeServer(server));
     // As in apps/api/src/server.ts: a whole request within 120 s, the headers within 30 s.
     server.requestTimeout = 120_000;
     server.headersTimeout = 30_000;
