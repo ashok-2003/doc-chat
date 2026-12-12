@@ -4,7 +4,8 @@ import type { CitationDto, MessageDto, SseEvent } from "@doc-chat/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { ApiError, ask, createConversation, listMessages } from "@/lib/api";
+import { ask, createConversation, listMessages } from "@/lib/api";
+import { retryMessage } from "@/lib/errors";
 import { AnswerMessage } from "./AnswerMessage";
 import { Composer } from "./Composer";
 
@@ -102,7 +103,7 @@ export function ChatPane({
       await client.fetchQuery({ queryKey: ["messages", id], queryFn: () => listMessages(id), staleTime: 0 });
     } catch (err) {
       if (abort.signal.aborted) return;
-      toast.error(err instanceof ApiError ? err.message : "Something went wrong. Please try again.");
+      toast.error(retryMessage(err));
     } finally {
       if (!abort.signal.aborted) setLive(null);
     }

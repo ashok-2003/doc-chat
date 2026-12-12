@@ -1,4 +1,12 @@
-import type { CitationDto, DocumentDto, ErrorCode, MessageDto, SseEvent } from "@doc-chat/shared";
+import {
+  UsageDtoSchema,
+  type CitationDto,
+  type DocumentDto,
+  type ErrorCode,
+  type MessageDto,
+  type SseEvent,
+  type UsageDto,
+} from "@doc-chat/shared";
 import { parseSse } from "./sse";
 
 export type UsageSummary = { documents: number; bytes: number };
@@ -25,12 +33,21 @@ export class ApiError extends Error {
 
 const SOMETHING_WRONG = "Something went wrong. Please try again.";
 
+function headerSeconds(res: Response): number | undefined {
+  const n = Number(res.headers.get("Retry-After"));
+  return Number.isFinite(n) && n > 0 ? Math.ceil(n) : undefined;
+}
+
 async function failure(res: Response): Promise<ApiError> {
   try {
     const body = (await res.json()) as { code?: ErrorCode; message?: string; retryAfterSeconds?: number };
-    return new ApiError(body.code ?? "internal", body.message ?? SOMETHING_WRONG, body.retryAfterSeconds);
+    return new ApiError(
+      body.code ?? "internal",
+      body.message ?? SOMETHING_WRONG,
+      body.retryAfterSeconds ?? headerSeconds(res),
+    );
   } catch {
-    return new ApiError("internal", SOMETHING_WRONG);
+    return new ApiError("internal", SOMETHING_WRONG, headerSeconds(res));
   }
 }
 
@@ -92,4 +109,9 @@ export async function* ask(
 export async function getSource(c: CitationDto): Promise<SourceDto> {
   const res = await call(`/api/sources/${encodeURIComponent(c.versionId)}/${encodeURIComponent(c.contentHash)}`);
   return res.json();
+}
+
+/** Rejects when the body is not a valid usage summary, so the panel stays hidden. */
+export async function getUsage(): Promise<UsageDto> {
+  return UsageDtoSchema.parse(await (await call("/api/usage")).json());
 }

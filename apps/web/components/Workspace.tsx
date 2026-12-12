@@ -70,7 +70,7 @@ export function Workspace() {
       )}
       {!desktop && (
         <Sheet open={source !== null} onOpenChange={(open) => !open && setSource(null)}>
-          <SheetContent side="bottom" className="h-[75vh]">
+          <SheetContent side="bottom" showClose={false} className="h-[75vh]">
             <SheetTitle className="sr-only">Source</SheetTitle>
             <SheetDescription className="sr-only">The passage this answer came from.</SheetDescription>
             {source && <SourcePanel citation={source} onClose={() => setSource(null)} />}

@@ -4,11 +4,11 @@ import { LIMITS } from "@doc-chat/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { deleteDocument } from "@/lib/api";
+import { retryMessage } from "@/lib/errors";
 import { DOCUMENTS_KEY, useDocuments } from "@/lib/use-documents";
 import { DocumentCard } from "./DocumentCard";
+import { UsagePanel } from "@/components/usage/UsagePanel";
 import { UploadButton } from "./UploadButton";
-
-const MB = 1024 * 1024;
 
 export function DocumentsPane() {
   const { data, isPending, isError, refetch } = useDocuments();
@@ -20,7 +20,7 @@ export function DocumentsPane() {
       // Answers that used the document are replaced on the server; refetch every message list.
       await client.invalidateQueries({ queryKey: ["messages"] });
     },
-    onError: (err) => toast.error(err.message),
+    onError: (err) => toast.error(retryMessage(err)),
   });
 
   const usage = data?.usage ?? { documents: 0, bytes: 0 };
@@ -31,7 +31,7 @@ export function DocumentsPane() {
       <header className="flex items-center justify-between gap-2 px-4 pt-4 pb-3">
         <h2 className="text-base font-semibold">
           Your documents{" "}
-          <span className="num text-xs font-normal text-ink-muted">
+          <span className="num text-xs font-normal whitespace-nowrap text-ink-muted">
             {usage.documents} / {LIMITS.user.maxDocuments}
           </span>
         </h2>
@@ -66,18 +66,7 @@ export function DocumentsPane() {
         )}
       </div>
 
-      {data && (
-        <footer className="border-t px-4 py-3 text-xs text-ink-muted">
-          <span className="num">
-            {usage.documents} / {LIMITS.user.maxDocuments}
-          </span>{" "}
-          documents ·{" "}
-          <span className="num">
-            {Math.round(usage.bytes / MB)} / {LIMITS.user.maxTotalBytes / MB}
-          </span>{" "}
-          MB
-        </footer>
-      )}
+      <UsagePanel />
     </section>
   );
 }
