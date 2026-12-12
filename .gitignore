@@ -10,3 +10,6 @@ coverage/
 test-results/
 playwright-report/
 *.tsbuildinfo
+
+# Eval smoke output (fake providers) is never committed
+evals/results/smoke/

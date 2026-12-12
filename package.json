@@ -16,7 +16,10 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "services:up": "docker compose up -d --wait postgres redis minio && docker compose run --rm minio-bucket",
-    "services:down": "docker compose down"
+    "services:down": "docker compose down",
+    "eval": "pnpm --filter @doc-chat/evals eval",
+    "eval:report": "pnpm --filter @doc-chat/evals eval:report",
+    "eval:calibrate": "pnpm --filter @doc-chat/evals eval:calibrate"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
