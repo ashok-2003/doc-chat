@@ -169,12 +169,22 @@ is a superuser, has BYPASSRLS, is a member of any role or owns anything. See [do
 
 ## The decision I'd defend hardest
 
-> TODO (Ashok): pick one of the three candidates below and write your own reasoning (what the alternatives were, what
-> would change your mind, what it cost). Delete the other two.
->
-> 1. Postgres + pgvector with forced row-level security instead of a vector database or LanceDB.
-> 2. Streaming answers claim by claim, each verified against its quote, instead of streaming text and correcting later.
-> 3. An exact-match answer cache only, instead of a semantic cache.
+**One Postgres, with pgvector and forced row-level security, instead of a vector database (LanceDB, Qdrant) beside
+the app's own database.**
+
+Three of the six requirements, private documents, versions and real deletion, are about where the data lives, so I
+wanted them to be database guarantees rather than application habits. All 12 tables have row-level security enabled and
+forced, with one `user_id` policy. The app connects as a role that cannot bypass it, and the process refuses to start if
+that role could. A version switch and a delete are each one locked transaction: a search sees the old version or the new
+one, never a mix, and a deleted document is gone from search the moment the delete commits. With a separate vector
+store, isolation is a `where` clause every query has to remember, and LanceDB keeps deleted rows readable in old table
+versions for 7 days by default. `packages/db/test/isolation.test.ts` reads every table from the catalog and fails if one
+has no test fixture, so a new table cannot skip the check.
+
+What it costs: hybrid search is one hand-written SQL statement instead of a library call; there is no approximate (HNSW)
+index, so each search scans that user's chunks exactly, which is simple and never loses rows to filtering but would need
+an index for much larger libraries; Postgres has no Hindi stemmer, so Hindi keyword search matches exact word forms; and
+the role setup has to be right on every host (Render's admin owning schema `public` broke the first live boot).
 
 ## Evaluation
 
