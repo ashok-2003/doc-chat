@@ -82,3 +82,9 @@
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
+
+/* In the PDF text layer the page is drawn on a canvas beneath transparent text; keep the highlight see-through. */
+.pdf-text mark {
+  background: rgb(250 204 21 / 0.35);
+  color: transparent;
+}

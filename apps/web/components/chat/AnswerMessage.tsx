@@ -48,7 +48,7 @@ export function AnswerMessage({
       {m.status === "interrupted" && <p className="mt-2 text-sm text-ink-muted">This answer was interrupted.</p>}
       {m.missing && !streaming && (
         <p className="mt-3 text-sm">
-          <span className="text-ink-muted">Your documents don&apos;t cover: </span>
+          <span className="text-ink-muted">Not covered by your documents: </span>
           <span>{m.missing}</span>
         </p>
       )}

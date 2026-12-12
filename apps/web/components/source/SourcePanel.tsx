@@ -51,7 +51,10 @@ export function SourcePanel({ citation, onClose }: { citation: CitationDto; onCl
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {flagged && (
-          <p className="mb-3 flex items-start gap-2 rounded-md bg-surface p-3 text-sm">
+          <p
+            role="note"
+            className="mb-3 flex items-start gap-2 rounded-md border border-status-amber bg-surface p-3 text-sm"
+          >
             <TriangleAlert className="mt-0.5 size-4 shrink-0 text-status-amber" aria-hidden />
             <span>{FLAGGED_WARNING}</span>
           </p>

@@ -12,8 +12,13 @@ function SheetContent({
   className,
   children,
   side = "left",
+  showClose = true,
   ...props
-}: React.ComponentProps<typeof SheetPrimitive.Content> & { side?: "left" | "right" | "bottom" }) {
+}: React.ComponentProps<typeof SheetPrimitive.Content> & {
+  side?: "left" | "right" | "bottom";
+  /** Set false when the content brings its own close button. */
+  showClose?: boolean;
+}) {
   return (
     <SheetPrimitive.Portal>
       <SheetPrimitive.Overlay className="fixed inset-0 z-50 bg-ink/40 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=closed]:animate-out data-[state=closed]:fade-out-0" />
@@ -31,12 +36,14 @@ function SheetContent({
         {...props}
       >
         {children}
-        <SheetPrimitive.Close
-          aria-label="Close"
-          className="absolute top-3 right-3 rounded-sm text-ink-muted hover:text-ink focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <XIcon className="size-4" />
-        </SheetPrimitive.Close>
+        {showClose && (
+          <SheetPrimitive.Close
+            aria-label="Close"
+            className="absolute top-3 right-3 rounded-sm text-ink-muted hover:text-ink focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <XIcon className="size-4" />
+          </SheetPrimitive.Close>
+        )}
       </SheetPrimitive.Content>
     </SheetPrimitive.Portal>
   );

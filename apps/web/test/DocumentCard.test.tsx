@@ -7,8 +7,7 @@ import { doc } from "./fixtures";
 describe("DocumentCard", () => {
   it("shows status as a dot and a word", () => {
     render(<DocumentCard d={doc("reading", { pagesDone: 12, pagesTotal: 40 })} />);
-    expect(screen.getByText("Reading")).toBeInTheDocument();
-    expect(screen.getByText("12 / 40")).toBeInTheDocument();
+    expect(screen.getByTestId("status-line")).toHaveTextContent("Reading 12 / 40 pages");
     expect(screen.getByText("v1")).toBeInTheDocument();
   });
 
