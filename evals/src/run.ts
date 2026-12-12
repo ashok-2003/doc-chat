@@ -321,6 +321,7 @@ export async function runEval(o: {
           citations,
           retrieval: { before: r.before, after: r.after, topRerank: r.topRerank },
           judgeSufficient,
+          missing,
           correct,
           correctReason,
           injectionPass:
@@ -338,7 +339,10 @@ export async function runEval(o: {
       } catch (error) {
         if (error instanceof QuotaExhaustedError) throw error; // not this item's failure: the run stops and can resume
         // Only the error's name: a database error's message can hold query parameters.
-        console.warn(`  ${item.id} failed: ${error instanceof Error ? error.name : "unknown error"}`);
+        const status = (error as { status?: unknown } | null)?.status;
+        console.warn(
+          `  ${item.id} failed: ${error instanceof Error ? error.name : "unknown error"}${typeof status === "number" ? ` (HTTP ${status})` : ""}`,
+        );
         result = {
           id: item.id,
           category: item.category,
@@ -350,6 +354,7 @@ export async function runEval(o: {
           citations: [],
           retrieval: { before: [], after: null, topRerank: null },
           judgeSufficient: null,
+          missing: null,
           correct: false,
           correctReason: "the run failed on this item",
           injectionPass: item.category === "injection" ? false : null,

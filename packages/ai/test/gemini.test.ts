@@ -469,8 +469,8 @@ describe("rate limits (429)", () => {
   });
 
   it("does not retry other errors", async () => {
-    sdk.models.generateContent.mockRejectedValue(new ApiError({ status: 500, message: "{}" }));
-    await expect(withEnv().judge.sufficiency("q", "c")).rejects.toMatchObject({ status: 500 });
+    sdk.models.generateContent.mockRejectedValue(new ApiError({ status: 400, message: "{}" }));
+    await expect(withEnv().judge.sufficiency("q", "c")).rejects.toMatchObject({ status: 400 });
     expect(sdk.models.generateContent).toHaveBeenCalledTimes(1);
   });
 });

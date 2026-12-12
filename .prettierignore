@@ -5,3 +5,5 @@ docs/superpowers
 docs/design
 packages/db/migrations/meta
 evals/corpus
+# Eval results are written by the eval runner (JSON.stringify), not by hand
+evals/results/**/*.json

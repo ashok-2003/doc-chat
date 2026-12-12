@@ -42,6 +42,7 @@ const result = (id: string, status: ItemResult["status"] = "answered"): ItemResu
   citations: [],
   retrieval: { before: [], after: null, topRerank: null },
   judgeSufficient: null,
+  missing: null,
   correct: status === "answered",
   correctReason: "r",
   injectionPass: null,

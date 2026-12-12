@@ -51,6 +51,9 @@ export type RateLimit = { kind: "daily" } | { kind: "transient"; retryDelayMs?: 
 
 type Detail = { "@type"?: unknown; violations?: unknown; retryDelay?: unknown };
 
+/** Provider statuses that mean "overloaded or briefly down": worth a retry within the caller's policy. */
+const SERVER_BUSY = new Set([500, 502, 503, 504]);
+
 /** "37s", "0.5s" or "1.250s" (Google's Duration JSON) in milliseconds. */
 function parseDelay(v: unknown): number | undefined {
   const m = typeof v === "string" ? /^(\d+(?:\.\d+)?)s$/.exec(v) : null;
@@ -60,12 +63,14 @@ function parseDelay(v: unknown): number | undefined {
 /**
  * What a thrown error says about rate limits, or null when it is not a 429 at all. Reads the shape of @google/genai's
  * ApiError (`status` 429, `message` = the API's JSON error body with `error.details`: a QuotaFailure with violations
- * that carry a `quotaId`, and a RetryInfo with a `retryDelay`) and of TransientRateLimit.
+ * that carry a `quotaId`, and a RetryInfo with a `retryDelay`) and of TransientRateLimit. A 5xx from Gemini (the free
+ * tier answers 503 when the model is overloaded) is retried like a transient 429.
  */
 export function rateLimitOf(error: unknown): RateLimit | null {
   if (error instanceof TransientRateLimit)
     return { kind: "transient", ...(error.retryDelayMs !== undefined ? { retryDelayMs: error.retryDelayMs } : {}) };
   const e = error as { name?: unknown; status?: unknown; message?: unknown } | null;
+  if (e?.name === "ApiError" && SERVER_BUSY.has(e.status as number)) return { kind: "transient" };
   if (e?.name !== "ApiError" || e.status !== 429) return null;
   let details: Detail[] = [];
   try {

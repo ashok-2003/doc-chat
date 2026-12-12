@@ -56,8 +56,13 @@ describe("rateLimitOf", () => {
     expect(rateLimitOf(new ApiError({ status: 429, message: "too many requests" }))).toEqual({ kind: "transient" });
   });
 
+  it("reads a provider overload or outage (500, 502, 503, 504) as transient", () => {
+    for (const status of [500, 502, 503, 504]) expect(rateLimitOf(apiError([], status))).toEqual({ kind: "transient" });
+  });
+
   it("is null for other statuses and other errors", () => {
-    expect(rateLimitOf(apiError([], 500))).toBeNull();
+    expect(rateLimitOf(apiError([], 400))).toBeNull();
+    expect(rateLimitOf(apiError([], 404))).toBeNull();
     expect(rateLimitOf(new Error("boom"))).toBeNull();
     expect(rateLimitOf(null)).toBeNull();
   });
@@ -92,8 +97,8 @@ describe("withRetry", () => {
   });
 
   it("does not retry other errors", async () => {
-    const call = vi.fn().mockRejectedValue(apiError([], 500));
-    await expect(withRetry(call, BACKGROUND_RETRY, undefined, env())).rejects.toMatchObject({ status: 500 });
+    const call = vi.fn().mockRejectedValue(apiError([], 400));
+    await expect(withRetry(call, BACKGROUND_RETRY, undefined, env())).rejects.toMatchObject({ status: 400 });
     expect(call).toHaveBeenCalledTimes(1);
   });
 

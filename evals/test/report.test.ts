@@ -14,6 +14,7 @@ const result = (o: Partial<ItemResult>): ItemResult => ({
   citations: [{ quote: "q", valid: true }],
   retrieval: { before: [0, 1], after: null, topRerank: null },
   judgeSufficient: null,
+  missing: null,
   correct: true,
   correctReason: "ok",
   injectionPass: null,
