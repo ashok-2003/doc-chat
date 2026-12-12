@@ -1,12 +1,33 @@
 // A run that fits a daily quota: each item's result is appended to evals/results/partial/{config}-{date}.jsonl as soon as
 // it is done, `--resume` skips the items already there, and a spent per-day quota stops the run cleanly with exit code 3.
 // The final {config}-{date}.json is written only when every item has a result.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { QuotaExhaustedError, type GeminiTier } from "@doc-chat/ai";
 import { RESULTS_DIR } from "./calibrate.js";
 import type { Config, ItemResult } from "./metrics.js";
 import type { GoldenItem } from "./schema.js";
+
+// What each item's AI calls cost, kept per item even when items overlap: every metered call charges the item whose
+// async context it runs in. A run that is resumed over several days then sums its items' costs, not one session's.
+const itemSpend = new AsyncLocalStorage<{ usd: number }>();
+
+/** Adds a metered call's cost to the item running in this async context; outside an item (ingestion) it does nothing. */
+export function chargeItem(usd: number): void {
+  const store = itemSpend.getStore();
+  if (store) store.usd += usd;
+}
+
+/** Runs one item and returns its result with `costUsd`: what its own AI calls cost. */
+export async function withItemCost(run: () => Promise<ItemResult>): Promise<ItemResult> {
+  const store = { usd: 0 };
+  const result = await itemSpend.run(store, run);
+  return { ...result, costUsd: store.usd };
+}
+
+/** The questions' cost of a run: every item's own cost, earlier sessions included (older results without one count 0). */
+export const itemsCostUsd = (results: ItemResult[]): number => results.reduce((sum, r) => sum + (r.costUsd ?? 0), 0);
 
 /** Exit code of a run that stopped because the daily quota is used up: unfinished, not failed. */
 export const EXIT_QUOTA = 3;

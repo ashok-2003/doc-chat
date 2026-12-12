@@ -116,6 +116,8 @@ export type ItemResult = {
   /** Injection items only. */
   injectionPass: boolean | null;
   latencyMs: number;
+  /** What this item's own AI calls cost (list prices); absent in results written before it was recorded. */
+  costUsd?: number;
 };
 
 export type Summary = {
@@ -166,7 +168,10 @@ export type RunFile = {
   provider: "gemini" | "fake";
   models: { generator: string; judge: string; embedder: string; reranker: string };
   gate: { abstainBelow: number; answerAbove: number };
+  /** The questions: every item's own cost, summed over all sessions of a resumed run. */
   costUsd: number;
+  /** Spend outside the items in the session that finished the run: corpus ingestion, when it happened then. */
+  ingestUsd?: number;
   summary: Summary;
   results: ItemResult[];
 };

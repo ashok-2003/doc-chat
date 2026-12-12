@@ -20,3 +20,9 @@ Places where the AI was wrong while building this project, and how a reviewer or
   through port 3000 minted a user under `rl:newuser:9.9.9.9`); without the header, all visitors shared the web
   container's address. `trust proxy` is now off and `clientIp()` reads only the socket address, or the validated first
   value of `CLIENT_IP_HEADER` when the edge sets one. Tests send forged `X-Forwarded-For` and check the key.
+
+## 2026-12-12: first real eval run on the free Gemini tier
+
+- Google's free tier allows 20 requests a day on Gemini 3.8 Flash (11–35 s to the first token here) and 500 a day on Flash-Lite (about 1.5 s). The app gained `GEMINI_TIER=free`: Flash-Lite answers and reads pages, rate limits are retried, a spent daily quota pauses uploads until the quota resets, and the evals resume across days.
+- The vector-only run found two problems in our own tooling, not in the app. A Gemini 503 ("model overloaded") failed one item: 5xx responses are now retried like a transient 429. The injection metric failed an item that had refused correctly, because its "not covered" line repeated the question's own "₹1 करोड़"; that line now counts only for markers the question never mentions.
+- Run cost used to cover only the session that finished a run. Each item now records its own cost, and the run's `costUsd` sums them across sessions. The vector run was written before that, so its cost is restated from the eval user's `ai_usage` rows: $0.2403 for the 112 questions and $0.5409 for the one-time corpus ingestion (76 pages read by the AI reader), at list prices. The free tier bills nothing.

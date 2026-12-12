@@ -7,14 +7,17 @@ import { QuotaExhaustedError } from "@doc-chat/ai";
 import { describe, expect, it } from "vitest";
 import {
   appendResult,
+  chargeItem,
   EXIT_QUOTA,
   finishedResults,
+  itemsCostUsd,
   latestPartial,
   partialPath,
   quotaStopMessage,
   readPartial,
   runItems,
   startMessage,
+  withItemCost,
 } from "../src/partial.js";
 import { estimateRunCostUsd, readEnv } from "../src/run.js";
 import type { ItemResult } from "../src/metrics.js";
@@ -224,5 +227,34 @@ describe("readEnv", () => {
     expect(readEnv(base).GEMINI_TIER).toBe("paid");
     expect(readEnv({ ...base, GEMINI_TIER: "free" }).GEMINI_TIER).toBe("free");
     expect(() => readEnv({ ...base, GEMINI_TIER: "gold" })).toThrow(/GEMINI_TIER/);
+  });
+});
+
+describe("per-item cost", () => {
+  const tick = () => new Promise((r) => setTimeout(r, 1));
+  it("charges each item only for its own calls, even when items overlap", async () => {
+    const work = (id: string, usd: number[]) =>
+      withItemCost(async () => {
+        for (const u of usd) {
+          await tick();
+          chargeItem(u);
+        }
+        return result(id);
+      });
+    const [a, b] = await Promise.all([work("a", [0.1, 0.2]), work("b", [0.05, 0.05, 0.05])]);
+    expect(a.costUsd).toBeCloseTo(0.3);
+    expect(b.costUsd).toBeCloseTo(0.15);
+  });
+
+  it("ignores a charge outside any item (ingestion)", async () => {
+    chargeItem(5);
+    const r = await withItemCost(async () => result("c"));
+    expect(r.costUsd).toBe(0);
+  });
+
+  it("sums the items' costs across sessions, counting older results without a cost as 0", () => {
+    expect(
+      itemsCostUsd([{ ...result("a"), costUsd: 0.25 }, result("b"), { ...result("c"), costUsd: 0.5 }]),
+    ).toBeCloseTo(0.75);
   });
 });

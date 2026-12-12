@@ -54,6 +54,9 @@ import {
   readPartial,
   runItems,
   startMessage,
+  chargeItem,
+  itemsCostUsd,
+  withItemCost,
 } from "./partial.js";
 import { load, loadCanaries, type GoldenItem } from "./schema.js";
 
@@ -174,6 +177,7 @@ export async function runEval(o: {
   let totalUsd = 0;
   const tally = (u: Usage) => {
     totalUsd += u.costUsd;
+    chargeItem(u.costUsd);
     spentByModel.set(u.model, (spentByModel.get(u.model) ?? 0) + u.costUsd);
   };
   // Every call, from ingest, the pipeline or the probes below, is counted and recorded as the eval user's ai_usage.
@@ -370,7 +374,7 @@ export async function runEval(o: {
       items,
       finished,
       concurrency: tier === "free" ? 1 : CONCURRENCY,
-      run: runItem,
+      run: (item, index) => withItemCost(() => runItem(item, index)),
       record: (r) => appendResult(partial, r),
     });
     if (quota) {
@@ -389,7 +393,8 @@ export async function runEval(o: {
         reranker: MODELS.rerank,
       },
       gate: { abstainBelow: RAG.gate.abstainBelow, answerAbove: RAG.gate.answerAbove },
-      costUsd: totalUsd,
+      costUsd: itemsCostUsd(results),
+      ingestUsd: Math.max(0, totalUsd - itemsCostUsd(results.filter((r) => !finished.has(r.id)))),
       summary: summarize(results),
       results,
     };
@@ -411,7 +416,7 @@ export async function runEval(o: {
       `  recall@5/10/20 before rerank ${pct(s.recall.before["5"])} / ${pct(s.recall.before["10"])} / ${pct(s.recall.before["20"])}, MRR ${s.mrr.before.toFixed(3)}`,
     );
     console.log(
-      `Cost of this run: $${totalUsd.toFixed(4)} ${JSON.stringify(Object.fromEntries(spentByModel))}${fake ? " (fake providers)" : ""}`,
+      `Questions: $${run.costUsd.toFixed(4)} over all sessions. This session spent $${totalUsd.toFixed(4)} ${JSON.stringify(Object.fromEntries(spentByModel))}${fake ? " (fake providers)" : ""}`,
     );
     console.log(`Wrote ${path}${fake ? " (smoke output, not for commit)" : ""}`);
     return 0;
