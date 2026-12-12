@@ -1,7 +1,8 @@
 import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { LIMITS } from "@doc-chat/shared";
 import { withUser } from "@doc-chat/db";
 import request from "supertest";
@@ -27,11 +28,13 @@ const store: ObjectStore = {
     for (const k of keys) stored.delete(k);
   },
 };
+// A private temp root for this file, so parallel test runs cannot see each other's upload directories.
+const tmpRoot = mkdtempSync(join(tmpdir(), "doc-chat-test-"));
 const limiter = createLimiter({ max: 3, maxWaitMs: 150 });
 const { app, pool, close } = buildTestApp(
   {},
   {
-    upload: { limiter, receiveTimeoutMs: 400 },
+    upload: { limiter, receiveTimeoutMs: 400, tmpRoot },
     store,
     enqueue: async (_tx, name, data) => {
       if (failEnqueue) throw Object.assign(new Error("boom"), { code: "XX000" });
@@ -39,10 +42,13 @@ const { app, pool, close } = buildTestApp(
     },
   },
 );
-afterAll(close);
+afterAll(async () => {
+  await close();
+  rmSync(tmpRoot, { recursive: true, force: true });
+});
 
 const fixture = (name: string) => readFileSync(new URL(`../../../packages/rag/test/fixtures/${name}`, import.meta.url));
-const tempDirs = () => readdirSync(tmpdir()).filter((n) => n.startsWith("doc-chat-upload-"));
+const tempDirs = () => readdirSync(tmpRoot).filter((n) => n.startsWith("doc-chat-upload-"));
 
 /** A valid PDF with `pages` empty pages; `tag` makes the bytes (and so the SHA-256) unique. */
 function makePdf(pages: number, tag = "x"): Buffer {

@@ -55,7 +55,7 @@ export function documentsRouter(deps: AppDeps, requireUser: RequestHandler, log:
 
   async function upload(req: Request, documentId?: string): Promise<DocumentDto> {
     const userId = req.userId;
-    const dir = await mkdtemp(join(tmpdir(), "doc-chat-upload-"));
+    const dir = await mkdtemp(join(deps.upload?.tmpRoot ?? tmpdir(), "doc-chat-upload-"));
     try {
       const file = await receiveFile(req, dir, deps.upload?.receiveTimeoutMs);
       if (file.bytes === 0) throw new HttpError(422, "corrupt_file");

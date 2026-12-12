@@ -1,5 +1,6 @@
 import { createPool } from "@doc-chat/db";
 import { createSpendGuard, createFakeProviders } from "@doc-chat/ai";
+import type express from "express";
 import { Redis } from "ioredis";
 import { pino, type Logger } from "pino";
 import { inject } from "vitest";
@@ -7,6 +8,8 @@ import { createApp } from "../src/app.js";
 import type { AppDeps } from "../src/deps.js";
 import type { ApiConfig } from "../src/config.js";
 import { createMemoryStore } from "../src/object-store.js";
+
+let clientCounter = 0;
 
 export const APP_ORIGIN = "https://app.example";
 
@@ -47,6 +50,17 @@ export function buildTestApp(over: Partial<ApiConfig> = {}, o: Partial<AppDeps> 
     },
     log ?? pino({ level: "silent" }),
   );
+  // Tests make hundreds of users from one machine; without this they would all share one client IP and hit the
+  // per-IP limits. A request that names no client IP (X-Forwarded-For) gets a fresh one.
+  const target = app as unknown as { handle: (...a: unknown[]) => void };
+  const handle = target.handle.bind(app);
+  target.handle = ((req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (!req.headers["x-forwarded-for"]) {
+      const n = ++clientCounter;
+      req.headers["x-forwarded-for"] = `10.${(n >> 16) & 255}.${(n >> 8) & 255}.${n & 255}`;
+    }
+    handle(req, res, next);
+  }) as typeof target.handle;
   return {
     app,
     pool,
