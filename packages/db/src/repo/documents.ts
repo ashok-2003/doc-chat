@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import {
   LIMITS,
   PROCESSING_STATUSES,
+  RAG,
   type DocumentDto,
   type VersionDto,
   type VersionStats,
@@ -190,4 +191,125 @@ export async function setVersionState(
     ],
   );
   return (rowCount ?? 0) > 0;
+}
+
+/**
+ * Among this user's other documents, the one whose active version holds the largest share of this version's pages
+ * (by page hash), if that share is at least RAG.newVersionMatch; null otherwise or when the version has no pages
+ * written yet. The share counts this version's pages, so an edited copy of a document scores near 1.
+ */
+export async function similarDocument(
+  tx: UserTx,
+  versionId: string,
+): Promise<{ documentId: string; title: string; match: number } | null> {
+  const { rows } = await tx.client.query<{ documentId: string; title: string; match: number }>(
+    `WITH mine AS (
+       SELECT vp.page_no, vp.page_hash, v.document_id
+       FROM version_pages vp JOIN document_versions v ON v.id = vp.version_id
+       WHERE vp.version_id = $1
+     ), total AS (SELECT count(*)::float8 AS n FROM mine)
+     SELECT d.id AS "documentId", d.title, (count(DISTINCT m.page_no) / (SELECT n FROM total))::float8 AS match
+     FROM mine m
+     JOIN documents d ON d.id <> m.document_id AND d.active_version_id IS NOT NULL
+     JOIN version_pages theirs ON theirs.version_id = d.active_version_id AND theirs.page_hash = m.page_hash
+     GROUP BY d.id, d.title, d.created_at
+     ORDER BY match DESC, d.created_at, d.id
+     LIMIT 1`,
+    [versionId],
+  );
+  const best = rows[0];
+  return best && best.match >= RAG.newVersionMatch ? best : null;
+}
+
+/**
+ * Makes a version (uploaded as a document of its own) the next version of `documentId`: version_no = max + 1 there, and
+ * the source document, which that leaves empty, is deleted. The file's bytes stay on the version, so quota use is
+ * unchanged. NotFoundError when either is missing; VersionInProgressError when the target has another version being
+ * processed. Locks the two documents in id order (see corpus.ts for the lock order).
+ */
+export async function moveVersionToDocument(tx: UserTx, versionId: string, documentId: string): Promise<void> {
+  const { rows: found } = await tx.client.query<{ documentId: string }>(
+    `SELECT document_id AS "documentId" FROM document_versions WHERE id = $1`,
+    [versionId],
+  );
+  if (!found[0]) throw new NotFoundError();
+  const sourceId = found[0].documentId;
+  if (sourceId === documentId) return;
+  const { rows: locked } = await tx.client.query<{ id: string }>(
+    "SELECT id FROM documents WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE",
+    [[sourceId, documentId]],
+  );
+  if (locked.length !== 2) throw new NotFoundError();
+  const { rows } = await tx.client.query<{ next: number; processing: number }>(
+    `SELECT coalesce(max(version_no), 0)::int + 1 AS next,
+            (count(*) FILTER (WHERE status = ANY($2::text[])))::int AS processing
+     FROM document_versions WHERE document_id = $1`,
+    [documentId, [...PROCESSING_STATUSES]],
+  );
+  if (rows[0]!.processing > 0) throw new VersionInProgressError();
+  await tx.client.query("UPDATE document_versions SET document_id = $2, version_no = $3 WHERE id = $1", [
+    versionId,
+    documentId,
+    rows[0]!.next,
+  ]);
+  const { rows: left } = await tx.client.query("SELECT 1 FROM document_versions WHERE document_id = $1 LIMIT 1", [
+    sourceId,
+  ]);
+  if (left.length === 0) await tx.client.query("DELETE FROM documents WHERE id = $1", [sourceId]);
+}
+
+/** One document's versions, newest first; null when this user has no such document. */
+export async function listVersions(tx: UserTx, documentId: string): Promise<VersionDto[] | null> {
+  const { rowCount } = await tx.client.query("SELECT 1 FROM documents WHERE id = $1", [documentId]);
+  if (!rowCount) return null;
+  const rows = await tx.db
+    .select()
+    .from(documentVersions)
+    .where(eq(documentVersions.documentId, documentId))
+    .orderBy(desc(documentVersions.versionNo));
+  return rows.map(toVersionDto);
+}
+
+export class NotNeedingDecisionError extends Error {
+  constructor() {
+    super("This version is not waiting for a decision.");
+    this.name = "NotNeedingDecisionError";
+  }
+}
+
+/**
+ * The user's answer for a version held as `needs_decision`: "replace" makes it the next version of the document it
+ * resembles (stats.similarTo), "separate" keeps it as its own document. Either way the version goes back to "queued"
+ * and its ingest is queued again (separate: with skipSimilarity), in this transaction. A per-version advisory lock
+ * makes a double click wait, then find the version no longer waiting: NotNeedingDecisionError.
+ */
+export async function decideNewVersion(
+  tx: UserTx,
+  enqueue: Enqueue,
+  versionId: string,
+  action: "replace" | "separate",
+): Promise<void> {
+  await tx.client.query("SELECT pg_advisory_xact_lock(hashtext('doc-chat:decision'), hashtext($1))", [versionId]);
+  const { rows } = await tx.client.query<{ status: VersionStatus; stats: VersionStats }>(
+    "SELECT status, stats FROM document_versions WHERE id = $1",
+    [versionId],
+  );
+  if (!rows[0]) throw new NotFoundError();
+  if (rows[0].status !== "needs_decision") throw new NotNeedingDecisionError();
+  if (action === "replace") {
+    const target = rows[0].stats.similarTo?.documentId;
+    if (!target) throw new NotFoundError();
+    await moveVersionToDocument(tx, versionId, target);
+  }
+  const moved = await setVersionState(tx, versionId, {
+    status: "queued",
+    clearStats: ["similarTo"],
+    from: ["needs_decision"],
+  });
+  if (!moved) throw new NotNeedingDecisionError();
+  await enqueue(tx, "ingest", {
+    userId: tx.userId,
+    versionId,
+    ...(action === "separate" && { skipSimilarity: true }),
+  });
 }

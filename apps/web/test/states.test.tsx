@@ -60,7 +60,7 @@ describe("StatusLine, one row per status", () => {
     expect(el.querySelector("[data-dot]")).toHaveClass("bg-status-amber");
   });
 
-  it("needs_decision: amber dot placeholder", () => {
+  it("needs_decision: amber dot and word (the prompt itself is tested in NewVersionPrompt.test.tsx)", () => {
     const el = status(doc("needs_decision"));
     expect(el).toHaveTextContent("Needs your decision");
     expect(el.querySelector("[data-dot]")).toHaveClass("bg-status-amber");

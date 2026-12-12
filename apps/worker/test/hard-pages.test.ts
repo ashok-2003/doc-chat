@@ -43,8 +43,9 @@ describe("hard pages", () => {
     expect(readerSpy.hints[2]).toContain("Steel bolts");
 
     readerSpy.pages.length = 0;
-    // the same pages in a different file (a trailing comment changes the file hash, not the pages)
+    // the same pages in a different file (a trailing comment changes the file hash, not the pages), as a new version
     const second = await upload(env, u, {
+      documentId: first.documentId,
       name: "hard-again.pdf",
       bytes: new Uint8Array([...bytes, ...Buffer.from("\n%again\n")]),
     });

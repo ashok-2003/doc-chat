@@ -5,6 +5,7 @@ import {
   type ErrorCode,
   type MessageDto,
   type SseEvent,
+  type VersionDto,
   type UsageDto,
 } from "@doc-chat/shared";
 import { parseSse } from "./sse";
@@ -77,6 +78,28 @@ export async function uploadDocument(file: File): Promise<DocumentDto> {
 
 export async function deleteDocument(id: string): Promise<void> {
   await call(`/api/documents/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** A new version of an existing document. */
+export async function uploadVersion(documentId: string, file: File): Promise<DocumentDto> {
+  const body = new FormData();
+  body.append("file", file);
+  const res = await call(`/api/documents/${encodeURIComponent(documentId)}/versions`, { method: "POST", body });
+  return ((await res.json()) as { document: DocumentDto }).document;
+}
+
+/** A document's versions, newest first. */
+export async function listVersions(documentId: string): Promise<VersionDto[]> {
+  return (await call(`/api/documents/${encodeURIComponent(documentId)}/versions`)).json();
+}
+
+/** The answer to "this looks like a new version of ...". */
+export async function decideVersion(versionId: string, action: "replace" | "separate"): Promise<void> {
+  await call(`/api/versions/${encodeURIComponent(versionId)}/decision`, {
+    method: "POST",
+    headers: json,
+    body: JSON.stringify({ action }),
+  });
 }
 
 export async function createConversation(title?: string): Promise<string> {

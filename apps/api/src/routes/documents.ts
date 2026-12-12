@@ -5,10 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   createUpload,
+  decideNewVersion,
   deleteDocument,
   DuplicateError,
   listDocuments,
+  listVersions,
   NotFoundError,
+  NotNeedingDecisionError,
   QuotaError,
   usageCounts,
   VersionInProgressError,
@@ -33,6 +36,7 @@ const MIME: Record<FileKind, string> = {
 };
 
 const Id = z.uuid();
+const DecisionBody = z.object({ action: z.enum(["replace", "separate"]) }).strict();
 
 /** Maps what the database layer throws to what the visitor sees; anything else stays a 500. */
 function toHttpError(error: unknown): unknown {
@@ -42,6 +46,7 @@ function toHttpError(error: unknown): unknown {
   }
   if (error instanceof VersionInProgressError) return new HttpError(409, "version_in_progress");
   if (error instanceof NotFoundError) return new HttpError(404, "not_found");
+  if (error instanceof NotNeedingDecisionError) return new HttpError(409, "invalid_request", undefined, error.message);
   return error;
 }
 
@@ -143,6 +148,14 @@ export function documentsRouter(deps: AppDeps, requireUser: RequestHandler, log:
     res.status(201).json({ document });
   });
 
+  router.get("/:id/versions", requireUser, async (req, res) => {
+    const id = Id.safeParse(req.params.id);
+    if (!id.success) throw new HttpError(404, "not_found");
+    const versions = await withUser(pool, req.userId, (tx) => listVersions(tx, id.data));
+    if (!versions) throw new HttpError(404, "not_found");
+    res.json(versions);
+  });
+
   router.delete("/:id", requireUser, async (req, res) => {
     const id = Id.safeParse(req.params.id);
     if (!id.success) throw new HttpError(404, "not_found");
@@ -152,5 +165,24 @@ export function documentsRouter(deps: AppDeps, requireUser: RequestHandler, log:
     res.status(204).end();
   });
 
+  return router;
+}
+
+/** The answer to "this looks like a new version": POST /:id/decision { action }. Mounted at /api/versions. */
+export function versionsRouter(deps: AppDeps, requireUser: RequestHandler, log: Logger): Router {
+  const { pool, enqueue } = deps;
+  const router = Router();
+  router.post("/:id/decision", requireUser, async (req, res) => {
+    const id = Id.safeParse(req.params.id);
+    if (!id.success) throw new HttpError(404, "not_found");
+    const body = DecisionBody.parse(req.body);
+    await withUser(pool, req.userId, (tx) => decideNewVersion(tx, enqueue, id.data, body.action)).catch(
+      (e: unknown) => {
+        throw toHttpError(e);
+      },
+    );
+    log.info({ userId: req.userId, versionId: id.data, action: body.action }, "version decision");
+    res.status(204).end();
+  });
   return router;
 }
