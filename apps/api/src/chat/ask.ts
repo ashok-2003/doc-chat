@@ -20,6 +20,9 @@ import {
   type UsageKind,
 } from "@doc-chat/ai";
 import {
+  chunksByKeys,
+  getAnswerForCopy,
+  getCorpusRev,
   hybridSearch,
   insertAiUsage,
   neighborChunks,
@@ -45,12 +48,13 @@ import {
   type RawClaim,
 } from "@doc-chat/rag";
 import { RAG, type SseEvent } from "@doc-chat/shared";
+import type { Caches, RetrievalKey } from "../cache.js";
 import type { AppDeps } from "../deps.js";
 
 /** Evals switch these for the ablation table; the app uses all on. Claim verification is never switched off. */
 export type AskOptions = { mode: "vector" | "hybrid"; rerank: boolean; gates: boolean };
 
-export type AskDeps = Pick<AppDeps, "pool" | "ai" | "spend">;
+export type AskDeps = Pick<AppDeps, "pool" | "ai" | "spend"> & { caches?: Caches };
 
 export type AskInput = {
   userId: string;
@@ -60,6 +64,8 @@ export type AskInput = {
   documentIds?: string[];
   /** Earlier turns of the conversation, oldest first, for the generator to understand a follow-up. Never a source. */
   history: ChatTurn[];
+  /** The conversation has no earlier message: only then may a cached answer be copied (a follow-up depends on history). */
+  firstTurn?: boolean;
 };
 
 /** "failed": the chat budget ran out, or something broke; no done event is sent for it. */
@@ -207,6 +213,9 @@ export async function ask(
   const { pool, spend } = deps;
   const { userId, question } = i;
   const documentIds = i.documentIds?.length ? i.documentIds : undefined;
+  // Caches serve the app's own pipeline only; an eval that switches stages must see them run.
+  const caches = opts === ALL_ON ? deps.caches : undefined;
+  let answerKey: RetrievalKey | null = null; // set when this run's answer may be cached
 
   const spent = new Map<UsageKind, { usd: number; calls: number }>();
   let chatTokens = 0;
@@ -304,30 +313,137 @@ export async function ask(
     return { status: ending.status === "answered" ? "answered" : "partial", missing: ending.missing };
   }
 
+  const keyFor = (rev: number): RetrievalKey => ({ userId, rev, question, documentIds: documentIds ?? [] });
+
+  /**
+   * Copies a cached answer into this conversation, or returns null (and drops the entry when it is no longer sound).
+   * Nothing is trusted from Redis but an id: the claims come from the stored message, and are verified again against the
+   * cited chunks as they are now. Any chunk gone (deleted or superseded) or claim failing means a live answer.
+   */
+  async function copyCachedAnswer(key: RetrievalKey): Promise<Outcome | null> {
+    if (!caches) return null;
+    const cachedId = await caches.answer.get(key);
+    if (!cachedId) return null;
+    const stale = async () => {
+      await caches.answer.del(key);
+      return null;
+    };
+    const stored = await withUser(pool, userId, async (tx) => {
+      const msg = await getAnswerForCopy(tx, cachedId);
+      if (!msg || msg.status !== "answered" || msg.claims.length === 0) return null;
+      const keys = msg.citations.flatMap((c) =>
+        c.ordinal === null ? [] : [{ versionId: c.versionId, contentHash: c.contentHash, ordinal: c.ordinal }],
+      );
+      if (keys.length !== msg.citations.length) return null;
+      return { msg, chunks: await chunksByKeys(tx, keys, providers.embedder.model) };
+    });
+    if (!stored) return stale();
+
+    const chunkOf = new Map(stored.chunks.map((c) => [`${c.versionId}\0${c.contentHash}`, c]));
+    const units: ContextUnit[] = [];
+    const refOf = new Map<string, string>();
+    for (const c of stored.msg.citations) {
+      const id = `${c.versionId}\0${c.contentHash}`;
+      const chunk = chunkOf.get(id);
+      if (!chunk) return stale();
+      if (!refOf.has(id)) {
+        refOf.set(id, `S${units.length + 1}`);
+        units.push({ ref: `S${units.length + 1}`, hit: chunk, chunks: [chunk] });
+      }
+    }
+    const byN = new Map(stored.msg.citations.map((c) => [c.n, c]));
+    const raws: RawClaim[] = [];
+    for (const claim of stored.msg.claims) {
+      const cits = claim.citations.map((n) => byN.get(n));
+      if (cits.some((c) => c === undefined)) return stale();
+      raws.push({
+        text: claim.text,
+        citations: cits.map((c) => ({ source: refOf.get(`${c!.versionId}\0${c!.contentHash}`)!, quote: c!.quote })),
+      });
+    }
+    // A dry run first, so nothing is emitted unless every claim still verifies.
+    const dry = new VerifiedAnswer(() => {}, signal);
+    for (const raw of raws) dry.offer(raw, units);
+    if (dry.claims.length !== raws.length) return stale();
+
+    for (const raw of raws) answer.offer(raw, units);
+    return { status: "answered", missing: stored.msg.missing };
+  }
+
+  /** The cached retrieval for `key` with its chunks loaded, or null (a miss, or a chunk is gone). */
+  async function cachedRetrieval(key: RetrievalKey): Promise<Candidate[] | null> {
+    if (!caches) return null;
+    const hits = await caches.retrieval.get(key);
+    if (!hits) return null;
+    const chunks = await withUser(pool, userId, (tx) => chunksByKeys(tx, hits, providers.embedder.model));
+    const byKey = new Map(chunks.map((c) => [`${c.versionId}\0${c.ordinal}\0${c.contentHash}`, c]));
+    const out: Candidate[] = [];
+    for (const h of hits) {
+      const c = byKey.get(`${h.versionId}\0${h.ordinal}\0${h.contentHash}`);
+      if (!c) return null;
+      out.push({ ...c, rrf: h.rrf, rerank: h.rerank });
+    }
+    return out;
+  }
+
   async function pipeline(): Promise<Outcome> {
     signal.throwIfAborted();
+    // The corpus revision is read before anything it keys. Search then reads it again in its own transaction, before
+    // searching, and keys what it stores with that value: a switch or delete committing in between can only make the
+    // entry fresher than its key (unreachable sooner), never older, so a deleted document cannot return through it.
+    const pre = caches
+      ? await withUser(pool, userId, async (tx) => ({
+          rev: await getCorpusRev(tx),
+          partly: await partlySearchable(tx),
+        }))
+      : null;
+    if (pre && i.firstTurn) {
+      emit({ type: "progress", stage: "searching", message: searchingMessage(documentIds) });
+      const copied = await copyCachedAnswer(keyFor(pre.rev));
+      if (copied) {
+        partly = pre.partly;
+        return copied;
+      }
+    }
     await spend.assertChatTokens(userId);
-    emit({ type: "progress", stage: "searching", message: searchingMessage(documentIds) });
+    if (!(pre && i.firstTurn)) emit({ type: "progress", stage: "searching", message: searchingMessage(documentIds) });
 
-    const embedding = await providers.embedder.embedQuery(question);
-    signal.throwIfAborted();
-    const found = await withUser(pool, userId, async (tx) => ({
-      candidates: await hybridSearch(tx, {
-        embedding,
-        text: question,
-        exactIds: extractExactIds(question),
-        embedModel: providers.embedder.model,
-        documentIds,
-        mode: opts.mode,
-        limit: RAG.fusedK,
-      }),
-      partly: await partlySearchable(tx),
-    }));
-    partly = found.partly;
-    const ranked = await rerank(found.candidates);
-    // Retrieval calls are not reserved ahead (fractions of a cent), but what they cost still counts in the pool.
-    const retrievalUsd = (spent.get("embed")?.usd ?? 0) + (spent.get("rerank")?.usd ?? 0);
-    if (retrievalUsd > 0) await spend.settle("chat", 0, retrievalUsd);
+    let ranked: Candidate[] | null = pre ? await cachedRetrieval(keyFor(pre.rev)) : null;
+    let revUsed = pre?.rev ?? 0;
+    if (ranked) {
+      partly = pre!.partly;
+    } else {
+      let embedding = await caches?.queryEmbedding.get(userId, question, providers.embedder.model);
+      if (!embedding) {
+        embedding = await providers.embedder.embedQuery(question);
+        await caches?.queryEmbedding.set(userId, question, providers.embedder.model, embedding);
+      }
+      signal.throwIfAborted();
+      const found = await withUser(pool, userId, async (tx) => ({
+        rev: caches ? await getCorpusRev(tx) : 0,
+        candidates: await hybridSearch(tx, {
+          embedding,
+          text: question,
+          exactIds: extractExactIds(question),
+          embedModel: providers.embedder.model,
+          documentIds,
+          mode: opts.mode,
+          limit: RAG.fusedK,
+        }),
+        partly: await partlySearchable(tx),
+      }));
+      partly = found.partly;
+      revUsed = found.rev;
+      ranked = await rerank(found.candidates);
+      // Retrieval calls are not reserved ahead (fractions of a cent), but what they cost still counts in the pool.
+      const retrievalUsd = (spent.get("embed")?.usd ?? 0) + (spent.get("rerank")?.usd ?? 0);
+      if (retrievalUsd > 0) await spend.settle("chat", 0, retrievalUsd);
+      // A list that fell back to the fused order (the reranker failed) is not worth keeping for an hour.
+      if (caches && ranked.length > 0 && ranked.some((c) => c.rerank !== null)) {
+        await caches.retrieval.set(keyFor(revUsed), ranked);
+      }
+    }
+    if (caches && i.firstTurn) answerKey = keyFor(revUsed);
     signal.throwIfAborted();
 
     const hits = mmr(ranked, RAG.finalK, RAG.mmrLambda);
@@ -393,6 +509,7 @@ export async function ask(
     throw unexpected.error;
   }
   const messageId = await save();
+  if (caches && answerKey && outcome.status === "answered") await caches.answer.set(answerKey, messageId);
   if (outcome.status !== "failed") {
     emit({ type: "done", status: outcome.status, missing: outcome.missing, partlySearchable: partly, messageId });
   }
