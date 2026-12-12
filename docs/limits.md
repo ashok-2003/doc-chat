@@ -34,6 +34,14 @@ There are no accounts. Each visitor gets a signed cookie, `dc_uid`, that identif
 cookies, switching browser or device, or a shared computer means losing access to the documents or exposing them to the
 next user of that browser. Deleting a document deletes its file and its text.
 
+## The free AI tier (when `GEMINI_TIER=free`)
+
+A demo running on Google's free Gemini tier shows a notice next to the upload area: **Google may use uploaded content to
+improve its products. Please don't upload private documents.** That is Google's term for free-tier keys, not a choice made
+here. The free tier also has small daily quotas: when they are used up, questions answer "The free AI quota for this demo is
+used up for now" (with "tomorrow" for a daily quota) and documents that are still being read pause until the quota opens
+again. Answers come from Flash-Lite instead of Flash, so they can be less thorough.
+
 ## Other things to know
 
 - Uploaded text goes to Voyage (embeddings, reranking) and Google (Gemini, reading and answering). Opt out of Voyage's data

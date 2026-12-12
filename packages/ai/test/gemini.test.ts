@@ -1,8 +1,20 @@
 // Checks the request shapes the Gemini adapter sends, with the SDK replaced by a stub.
 // The real calls are covered by gemini.live.test.ts when GEMINI_API_KEY is set.
 import { RAG } from "@doc-chat/shared";
+import { ApiError } from "@google/genai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ANSWER_SCHEMA, MODELS, costOf, createGeminiProviders, createProviders, type Usage } from "../src/index.js";
+import {
+  ANSWER_SCHEMA,
+  BACKGROUND_RETRY,
+  MODELS,
+  QuotaExhaustedError,
+  RateLimitedError,
+  costOf,
+  createGeminiProviders,
+  createProviders,
+  tierModels,
+  type Usage,
+} from "../src/index.js";
 
 const sdk = vi.hoisted(() => ({
   options: [] as unknown[],
@@ -258,5 +270,207 @@ describe("createProviders", () => {
     const providers = createProviders({ AI_PROVIDER: "gemini", GEMINI_API_KEY: "g", VOYAGE_API_KEY: "v" }, () => {});
     expect(Object.keys(providers).sort()).toEqual(["embedder", "generator", "judge", "reader", "reranker", "rewriter"]);
     expect(providers.embedder.model).toBe(MODELS.embed);
+  });
+});
+
+describe("free tier (GEMINI_TIER=free): Flash-Lite does everything", () => {
+  const freeProviders = () => createGeminiProviders({ apiKey: "g", tier: "free", onUsage: (u) => void usage.push(u) });
+
+  it("tierModels: Flash in paid, Flash-Lite in free, for the answer and the page reader", () => {
+    expect(tierModels("paid")).toEqual({ answer: MODELS.flash, reader: MODELS.flash });
+    expect(tierModels("free")).toEqual({ answer: MODELS.flashLite, reader: MODELS.flashLite });
+    expect(tierModels()).toEqual(tierModels("paid"));
+  });
+
+  it("free tier streams the answer with Flash-Lite at MINIMAL thinking, metered and priced as Flash-Lite", async () => {
+    sdk.models.generateContentStream.mockImplementation(async () =>
+      (async function* () {
+        yield { text: "{}", usageMetadata: { promptTokenCount: 900, candidatesTokenCount: 20 } };
+      })(),
+    );
+    const parts: string[] = [];
+    for await (const s of freeProviders().generator.streamAnswer(
+      { system: "S", user: "U" },
+      new AbortController().signal,
+    ))
+      parts.push(s);
+    const req = sdk.models.generateContentStream.mock.calls[0]![0];
+    expect(req.model).toBe(MODELS.flashLite);
+    expect(req.config.thinkingConfig).toEqual({ thinkingLevel: "MINIMAL" });
+    expect(usage).toEqual([
+      {
+        kind: "answer",
+        model: MODELS.flashLite,
+        inputTokens: 900,
+        outputTokens: 20,
+        costUsd: costOf(MODELS.flashLite, 900, 20),
+      },
+    ]);
+  });
+
+  it("free tier answers in one call with Flash-Lite at MINIMAL thinking", async () => {
+    sdk.models.generateContent.mockResolvedValue({ text: "{}", usageMetadata: { promptTokenCount: 10 } });
+    await freeProviders().generator.answer({ system: "S", user: "U" }, new AbortController().signal);
+    const req = sdk.models.generateContent.mock.calls[0]![0];
+    expect(req.model).toBe(MODELS.flashLite);
+    expect(req.config.thinkingConfig).toEqual({ thinkingLevel: "MINIMAL" });
+    expect(usage[0]).toMatchObject({ model: MODELS.flashLite });
+  });
+
+  it("free tier reads pages with Flash-Lite at MINIMAL thinking and meters under Flash-Lite", async () => {
+    sdk.models.generateContent.mockResolvedValue({
+      text: "| a |",
+      candidates: [{ finishReason: "STOP" }],
+      usageMetadata: { promptTokenCount: 1_300, candidatesTokenCount: 200 },
+    });
+    await freeProviders().reader.readPage({ png: new Uint8Array(), textLayer: "", pageNo: 1, prompt: "R" });
+    const req = sdk.models.generateContent.mock.calls[0]![0];
+    expect(req.model).toBe(MODELS.flashLite);
+    expect(req.config).toMatchObject({ temperature: 0, thinkingConfig: { thinkingLevel: "MINIMAL" } });
+    expect(usage).toEqual([
+      {
+        kind: "read_page",
+        model: MODELS.flashLite,
+        inputTokens: 1_300,
+        outputTokens: 200,
+        costUsd: costOf(MODELS.flashLite, 1_300, 200),
+      },
+    ]);
+  });
+
+  it("paid tier is unchanged: Flash with LOW thinking for the answer and the reader", async () => {
+    sdk.models.generateContent.mockResolvedValue({
+      text: "x",
+      candidates: [{ finishReason: "STOP" }],
+      usageMetadata: { promptTokenCount: 1 },
+    });
+    const paid = createGeminiProviders({ apiKey: "g", tier: "paid", onUsage: (u) => void usage.push(u) });
+    await paid.generator.answer({ system: "S", user: "U" }, new AbortController().signal);
+    await paid.reader.readPage({ png: new Uint8Array(), textLayer: "", pageNo: 1, prompt: "R" });
+    for (const [req] of sdk.models.generateContent.mock.calls) {
+      expect(req.model).toBe(MODELS.flash);
+      expect(req.config.thinkingConfig).toEqual({ thinkingLevel: "LOW" });
+    }
+  });
+
+  it("createProviders passes GEMINI_TIER through to the adapter", async () => {
+    sdk.models.generateContent.mockResolvedValue({ text: "{}", usageMetadata: { promptTokenCount: 1 } });
+    const providers = createProviders(
+      { AI_PROVIDER: "gemini", GEMINI_API_KEY: "g", VOYAGE_API_KEY: "v", GEMINI_TIER: "free" },
+      () => {},
+    );
+    await providers.generator.answer({ system: "S", user: "U" }, new AbortController().signal);
+    expect(sdk.models.generateContent.mock.calls[0]![0].model).toBe(MODELS.flashLite);
+  });
+});
+
+describe("embedding batches stay under the free tier's token limit", () => {
+  it("splits a batch whose estimated tokens pass RAG.embedBatchMaxTokens, in sequence", async () => {
+    sdk.models.embedContent.mockImplementation(async (req: { contents: unknown[] }) => ({
+      embeddings: req.contents.map(() => ({ values: vec(0) })),
+      usageMetadata: { promptTokenCount: 5 },
+    }));
+    // 3,000 characters are about 1,000 estimated tokens, so 19 texts (with their prefix) fill a 20K-token request.
+    const texts = Array.from({ length: 50 }, () => "x".repeat(3_000));
+    const out = await p.embedder.embedDocuments(texts);
+    expect(out).toHaveLength(50);
+    const sizes = sdk.models.embedContent.mock.calls.map(([r]) => r.contents.length);
+    expect(sizes).toEqual([19, 19, 12]); // each text also carries its 20-character document prefix
+    for (const [r] of sdk.models.embedContent.mock.calls) {
+      const chars = (r.contents as { parts: { text: string }[] }[]).reduce((n, c) => n + c.parts[0]!.text.length, 0);
+      expect(Math.ceil(chars / 3)).toBeLessThanOrEqual(RAG.embedBatchMaxTokens);
+    }
+    expect(usage).toHaveLength(3);
+  });
+
+  it("sends a single oversized text alone rather than dropping it", async () => {
+    sdk.models.embedContent.mockImplementation(async (req: { contents: unknown[] }) => ({
+      embeddings: req.contents.map(() => ({ values: vec(0) })),
+    }));
+    const out = await p.embedder.embedDocuments(["x".repeat(90_000), "y"]);
+    expect(out).toHaveLength(2);
+    expect(sdk.models.embedContent.mock.calls.map(([r]) => r.contents.length)).toEqual([1, 1]);
+  });
+});
+
+describe("rate limits (429)", () => {
+  const body = (details: unknown[]) =>
+    new ApiError({
+      status: 429,
+      message: JSON.stringify({
+        error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "Quota exceeded", details },
+      }),
+    });
+  const minute = (delay: string) =>
+    body([
+      {
+        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+        violations: [{ quotaId: "GenerateRequestsPerMinutePerProjectPerModel-FreeTier" }],
+      },
+      { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: delay },
+    ]);
+  const day = body([
+    {
+      "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+      violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }],
+    },
+    { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "37s" },
+  ]);
+  const sleeps: number[] = [];
+  const retryEnv = { sleep: async (ms: number) => void sleeps.push(ms), random: () => 1 };
+  const withEnv = (retry = BACKGROUND_RETRY) =>
+    createGeminiProviders({ apiKey: "g", onUsage: (u) => void usage.push(u), retry, retryEnv });
+  const ok = { embeddings: [{ values: vec(0) }], usageMetadata: { promptTokenCount: 3 } };
+
+  beforeEach(() => {
+    sleeps.length = 0;
+  });
+
+  it("retries a per-minute 429 after the provider's retryDelay and then succeeds, metering once", async () => {
+    sdk.models.embedContent.mockRejectedValueOnce(minute("12s")).mockResolvedValue(ok);
+    expect(await withEnv().embedder.embedQuery("q")).toHaveLength(1536);
+    expect(sleeps).toEqual([12_000]);
+    expect(sdk.models.embedContent).toHaveBeenCalledTimes(2);
+    expect(usage).toHaveLength(1);
+  });
+
+  it("a per-day 429 is QuotaExhaustedError, not retried and not metered", async () => {
+    sdk.models.generateContent.mockRejectedValue(day);
+    const err = await withEnv()
+      .judge.sufficiency("q", "c")
+      .catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(QuotaExhaustedError);
+    expect((err as QuotaExhaustedError).retryAt.getUTCHours()).toBe(8);
+    expect(sdk.models.generateContent).toHaveBeenCalledTimes(1);
+    expect(usage).toEqual([]);
+  });
+
+  it("the default (interactive) policy gives up on a long retryDelay with RateLimitedError, without waiting", async () => {
+    sdk.models.generateContent.mockRejectedValue(minute("37s"));
+    const quick = createGeminiProviders({ apiKey: "g", onUsage: () => {}, retryEnv });
+    await expect(quick.rewriter.standalone([{ role: "user", text: "a" }], "b")).rejects.toBeInstanceOf(
+      RateLimitedError,
+    );
+    expect(sleeps).toEqual([]);
+  });
+
+  it("retries the request that opens a stream, before any chunk is read", async () => {
+    sdk.models.generateContentStream.mockRejectedValueOnce(minute("1s")).mockImplementation(async () =>
+      (async function* () {
+        yield { text: "{}", usageMetadata: { promptTokenCount: 4 } };
+      })(),
+    );
+    const parts: string[] = [];
+    for await (const s of withEnv().generator.streamAnswer({ system: "S", user: "U" }, new AbortController().signal))
+      parts.push(s);
+    expect(parts).toEqual(["{}"]);
+    expect(sleeps).toEqual([1_000]);
+    expect(usage).toHaveLength(1);
+  });
+
+  it("does not retry other errors", async () => {
+    sdk.models.generateContent.mockRejectedValue(new ApiError({ status: 500, message: "{}" }));
+    await expect(withEnv().judge.sufficiency("q", "c")).rejects.toMatchObject({ status: 500 });
+    expect(sdk.models.generateContent).toHaveBeenCalledTimes(1);
   });
 });

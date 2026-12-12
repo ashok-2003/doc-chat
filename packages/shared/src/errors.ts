@@ -17,6 +17,7 @@ export const ErrorCodeSchema = z.enum([
   "duplicate_file",
   "version_in_progress",
   "budget_exhausted",
+  "ai_busy",
   "not_found",
   "invalid_request",
   "forbidden_origin",
@@ -40,6 +41,7 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   duplicate_file: "You have already uploaded this exact file.",
   version_in_progress: "A newer version of this document is still being processed.",
   budget_exhausted: "The daily capacity for this feature has been used up. Please try again tomorrow.",
+  ai_busy: "The free AI quota for this demo is used up for now. Try again later.",
   not_found: "We could not find what you asked for.",
   invalid_request: "That request was not valid. Please check it and try again.",
   forbidden_origin: "This request came from a different website, so it was blocked.",
@@ -47,6 +49,13 @@ export const ERROR_MESSAGES: Record<ErrorCode, string> = {
   busy: "The server is busy. Please try again in a minute.",
   internal: "Something went wrong on our side. Please try again.",
 };
+
+/** `ai_busy` when it is a per-day quota: the same sentence, with "tomorrow". */
+export const AI_BUSY_TOMORROW_MESSAGE = ERROR_MESSAGES.ai_busy.replace("Try again later.", "Try again tomorrow.");
+
+/** Shown near the upload area when the app runs on Google's free AI tier (`aiTier: "free"`). */
+export const FREE_TIER_NOTICE =
+  "This demo runs on a free AI tier: Google may use uploaded content to improve its products. Please don't upload private documents.";
 
 export const ApiErrorSchema: z.ZodType<{ code: ErrorCode; message: string; retryAfterSeconds?: number }> = z.object({
   code: ErrorCodeSchema,

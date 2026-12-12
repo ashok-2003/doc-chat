@@ -27,6 +27,7 @@ export function usageRouter(deps: AppDeps, requireUser: RequestHandler, log: Log
       chatTokensToday: { used: spend.chatTokensUsed, max: LIMITS.user.chatTokensPerDay },
       chatBudgetOpen: spend.chatOpen,
       readingBudgetOpen: spend.readingOpen,
+      aiTier: deps.config.GEMINI_TIER,
     };
     res.json(body);
   });

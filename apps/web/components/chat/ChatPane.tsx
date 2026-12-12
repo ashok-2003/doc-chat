@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { ask, createConversation, listMessages } from "@/lib/api";
-import { retryMessage } from "@/lib/errors";
+import { eventErrorMessage, retryMessage } from "@/lib/errors";
 import { useDocuments } from "@/lib/use-documents";
 import { AnswerMessage } from "./AnswerMessage";
 import { CONVERSATIONS_KEY } from "./ConversationList";
@@ -119,8 +119,7 @@ export function ChatPane({
       }
       for await (const e of ask(id, question, chosen, abort.signal)) {
         if (e.type === "error") {
-          const wait = e.retryAfterSeconds ? ` Try again in ${e.retryAfterSeconds} s.` : "";
-          toast.error(`${e.message}${wait}`);
+          toast.error(eventErrorMessage(e));
           continue;
         }
         state = apply(state, e);

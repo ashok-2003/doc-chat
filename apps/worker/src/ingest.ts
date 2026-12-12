@@ -12,6 +12,9 @@ import {
   MODELS,
   PRICES,
   noopTracer,
+  QuotaExhaustedError,
+  tierModels,
+  type GeminiTier,
   type OnUsage,
   type Providers,
   type Span,
@@ -76,6 +79,9 @@ import { IsolationError, openPdfIsolated, type PdfLimits } from "./pdf-isolate.j
 /** Text layer v1 + the page reader's model + reader prompt/rules v1: changing any of them invalidates the page cache. */
 export const PARSER_VERSION = `tl1+${MODELS.flash}+r1`;
 
+/** The same for a tier: the free tier reads pages with Flash-Lite, so its reads are cached apart from Flash's. */
+export const parserVersion = (tier: GeminiTier = "paid"): string => `tl1+${tierModels(tier).reader}+r1`;
+
 /** What the ingest needs of the object store (structurally the API's ObjectStore). */
 export type IngestStore = { get(key: string): Promise<Uint8Array> };
 
@@ -86,6 +92,8 @@ export type IngestDeps = {
   ai: (onUsage: OnUsage) => Providers;
   spend: SpendGuard;
   enqueue: Enqueue;
+  /** "free": pages are read by Flash-Lite, so their reservations are priced as Flash-Lite. Default "paid". */
+  tier?: GeminiTier;
   now?: () => Date;
   /** Deadlines and heap cap of the PDF worker thread; defaults to DEFAULT_PDF_LIMITS. */
   pdfLimits?: PdfLimits;
@@ -223,10 +231,21 @@ async function handle(deps: IngestDeps, job: IngestJob, error: unknown): Promise
     if (!exists) return "gone";
     throw error;
   }
-  if (error instanceof BudgetExhaustedError) return (await pauseVersion(deps, job, error.resetAt)) ? "paused" : "gone";
+  const pauseAt = pauseUntil(error);
+  if (pauseAt) return (await pauseVersion(deps, job, pauseAt)) ? "paused" : "gone";
   const invalid = asValidation(error);
   if (invalid) return failVersion(deps, job, invalid.message);
   throw error;
+}
+
+/**
+ * When a paused version should resume, for an error that pauses it: a spent daily budget (it resets at 00:00 UTC) or the
+ * provider's per-day quota (the error's retryAt, 08:00 UTC by default). Null for any other error.
+ */
+function pauseUntil(error: unknown): Date | null {
+  if (error instanceof BudgetExhaustedError) return error.resetAt;
+  if (error instanceof QuotaExhaustedError) return error.retryAt;
+  return null;
 }
 
 function asValidation(error: unknown): ValidationError | null {
@@ -433,8 +452,8 @@ function blocksToMarkdown(blocks: Block[]): string {
 const IMAGE_TOKENS = 2_000; // generous input estimate for one rendered page (Gemini bills a 1224 x 1584 image far below this)
 
 /** Upper bound for one page read: the image, the prompt and text hint in, and the whole output allowance out. */
-function estimateReadUsd(hintChars: number): number {
-  const price = PRICES[MODELS.flash];
+function estimateReadUsd(hintChars: number, model: string): number {
+  const price = PRICES[model as keyof typeof PRICES];
   const input = IMAGE_TOKENS + Math.ceil((READER_PROMPT.length + hintChars) / 3);
   return (input * price.inPerM + MAX_OUTPUT.readPage * price.outPerM) / 1_000_000;
 }
@@ -515,7 +534,7 @@ async function parsePages(
     });
   }
 
-  const cached = await db((tx) => getPageParses(tx, hashes, PARSER_VERSION));
+  const cached = await db((tx) => getPageParses(tx, hashes, parserVersion(deps.tier)));
   const { onUsage, cost } = meter(deps, job);
   const reader = deps.ai(onUsage).reader;
 
@@ -530,7 +549,7 @@ async function parsePages(
   let reused = 0;
   let aiRead = 0;
   const flush = async (): Promise<void> => {
-    const rows = [...pending.values()].map((r) => ({ ...r, parserVersion: PARSER_VERSION }));
+    const rows = [...pending.values()].map((r) => ({ ...r, parserVersion: parserVersion(deps.tier) }));
     pending.clear();
     await db(async (tx) => {
       await putPageParses(tx, rows);
@@ -571,7 +590,7 @@ async function parsePages(
     // A delete or replacement during the run: no further paid read. One cheap indexed lookup per paid read (seconds and
     // money) is far cheaper than flushing the pages every time, and a flush would only notice at its own next write.
     if (!(await db((tx) => versionLive(tx, job.versionId)))) throw new GoneError();
-    const estimate = estimateReadUsd(hint.length);
+    const estimate = estimateReadUsd(hint.length, tierModels(deps.tier).reader);
     await deps.spend.reserve("reading", estimate);
     let granted: number;
     try {
@@ -591,7 +610,7 @@ async function parsePages(
     } catch (error) {
       await settle(deps, estimate, cost.usd);
       await refundPage(deps, job.userId); // a read that failed gave the user nothing: the page goes back to the quota
-      if (error instanceof BudgetExhaustedError) throw error;
+      if (pauseUntil(error)) throw error; // the budget or the provider's daily quota is gone: pause, do not degrade
       return degrade(error);
     }
     aiRead++;
@@ -635,8 +654,8 @@ async function parsePages(
             try {
               made = await readHard(p, route);
             } catch (error) {
-              if (!(error instanceof BudgetExhaustedError)) throw error;
-              pauseAt = error.resetAt; // a refused hidden-text page pauses the job like any other hard page
+              pauseAt = pauseUntil(error);
+              if (!pauseAt) throw error; // a refused hidden-text page pauses the job like any other hard page
               if (route.reasons.includes("invisible-text")) unreadHidden.add(p.pageNo);
             }
           }

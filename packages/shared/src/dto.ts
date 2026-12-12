@@ -64,6 +64,8 @@ export const UsageDtoSchema = z.object({
   chatTokensToday: Meter,
   chatBudgetOpen: z.boolean(),
   readingBudgetOpen: z.boolean(),
+  /** "free": the app runs on Google's free Gemini tier (Flash-Lite, small daily quotas). */
+  aiTier: z.enum(["free", "paid"]).default("paid"),
 });
 export type UsageDto = z.infer<typeof UsageDtoSchema>;
 

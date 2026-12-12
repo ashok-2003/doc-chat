@@ -1,7 +1,7 @@
 // The answer-correctness judge: Flash-Lite compares an answer to the gold answer and says correct or incorrect with a
 // one-line reason. Unanswerable items never come here (answered = a false answer). With AI_PROVIDER=fake a
 // deterministic word-overlap judge stands in, so the pipeline can be smoke-run without keys.
-import { costOf, MODELS, type OnUsage } from "@doc-chat/ai";
+import { BACKGROUND_RETRY, costOf, MODELS, withRetry, type OnUsage, type RetryPolicy } from "@doc-chat/ai";
 import { normalizeForMatch } from "@doc-chat/rag";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
@@ -55,28 +55,32 @@ export function fakeJudge(): CorrectnessJudge {
   };
 }
 
-/** The real judge, metered through `onUsage` like every other AI call. */
-export function geminiJudge(o: { apiKey: string; onUsage: OnUsage }): CorrectnessJudge {
+/** The real judge, metered through `onUsage` like every other AI call. A transient 429 is waited out per `retry` (default: background). */
+export function geminiJudge(o: { apiKey: string; onUsage: OnUsage; retry?: RetryPolicy }): CorrectnessJudge {
   const ai = new GoogleGenAI({ apiKey: o.apiKey });
   return async (i) => {
     const p = correctnessPrompt(i);
-    const res = await ai.models.generateContent({
-      model: MODELS.flashLite,
-      contents: p.user,
-      config: {
-        systemInstruction: p.system,
-        temperature: 0,
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
-        maxOutputTokens: 1_024,
-        responseMimeType: "application/json",
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: { correct: { type: Type.BOOLEAN }, reason: { type: Type.STRING } },
-          required: ["correct", "reason"],
-          propertyOrdering: ["correct", "reason"],
-        },
-      },
-    });
+    const res = await withRetry(
+      () =>
+        ai.models.generateContent({
+          model: MODELS.flashLite,
+          contents: p.user,
+          config: {
+            systemInstruction: p.system,
+            temperature: 0,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.MINIMAL },
+            maxOutputTokens: 1_024,
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: { correct: { type: Type.BOOLEAN }, reason: { type: Type.STRING } },
+              required: ["correct", "reason"],
+              propertyOrdering: ["correct", "reason"],
+            },
+          },
+        }),
+      o.retry ?? BACKGROUND_RETRY,
+    );
     const meta = res.usageMetadata;
     const inputTokens = meta?.promptTokenCount ?? Math.ceil((p.system.length + p.user.length) / 3);
     const outputTokens = (meta?.candidatesTokenCount ?? 0) + (meta?.thoughtsTokenCount ?? 0);

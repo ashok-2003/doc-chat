@@ -27,6 +27,15 @@ export const MODELS = {
   checkedOn: string;
 };
 
+/** `free`: Google's free Gemini tier (tiny quotas, Flash-Lite only in practice). `paid`: the default. */
+export type GeminiTier = "free" | "paid";
+
+/** The models that answer questions and read pages. Free tier: Flash-Lite for both (Flash is 5 requests a minute, 20 a day). */
+export const tierModels = (tier: GeminiTier = "paid"): { answer: string; reader: string } =>
+  tier === "free"
+    ? { answer: MODELS.flashLite, reader: MODELS.flashLite }
+    : { answer: MODELS.flash, reader: MODELS.flash };
+
 export type Price = { inPerM: number; outPerM: number };
 
 /** USD per 1M tokens. */

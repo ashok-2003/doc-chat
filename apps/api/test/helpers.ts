@@ -27,6 +27,7 @@ export const testConfig = (over: Partial<ApiConfig> = {}): ApiConfig => ({
   APP_ORIGIN,
   CLIENT_IP_HEADER: "x-real-ip",
   AI_PROVIDER: "fake",
+  GEMINI_TIER: "paid",
   ...over,
 });
 

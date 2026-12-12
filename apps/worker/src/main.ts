@@ -1,4 +1,4 @@
-import { createProviders, createSpendGuard, createTracer } from "@doc-chat/ai";
+import { BACKGROUND_RETRY, createProviders, createSpendGuard, createTracer } from "@doc-chat/ai";
 import { withoutEmpty } from "@doc-chat/api/env";
 import { createS3Store } from "@doc-chat/api/object-store";
 import { createPool } from "@doc-chat/db";
@@ -21,6 +21,8 @@ const Base = z.object({
   AI_PROVIDER: z.enum(["gemini", "fake"]),
   GEMINI_API_KEY: z.string().min(1).optional(),
   VOYAGE_API_KEY: z.string().min(1).optional(),
+  /** "free": Google's free Gemini tier (Flash-Lite reads pages; a per-day quota pauses ingests until it resets). */
+  GEMINI_TIER: z.enum(["free", "paid"]).default("paid"),
   LOG_LEVEL: z.string().default("info"),
 });
 const ConfigSchema = Base.superRefine((env, ctx) => {
@@ -56,7 +58,9 @@ const worker = await startWorker({
   deps: {
     pool,
     store: createS3Store(config),
-    ai: (onUsage) => createProviders(config, onUsage),
+    // Nobody is waiting on an ingest: honour the provider's retryDelay (up to 90 s a wait, about 6 attempts).
+    ai: (onUsage) => createProviders(config, onUsage, BACKGROUND_RETRY),
+    tier: config.GEMINI_TIER,
     spend: createSpendGuard(redis),
     tracer,
   },

@@ -14,12 +14,16 @@
 import {
   BudgetExhaustedError,
   costOf,
+  isAiBusy,
   judgePrompt,
   MAX_OUTPUT,
   MODELS,
   noopTracer,
+  QuotaExhaustedError,
   rewritePrompt,
+  tierModels,
   type ChatTurn,
+  type GeminiTier,
   type OnUsage,
   type Span,
   type Tracer,
@@ -55,14 +59,21 @@ import {
   type ContextUnit,
   type RawClaim,
 } from "@doc-chat/rag";
-import { RAG, type SseEvent } from "@doc-chat/shared";
+import { AI_BUSY_TOMORROW_MESSAGE, ERROR_MESSAGES, RAG, type SseEvent } from "@doc-chat/shared";
 import type { Caches, RetrievalKey } from "../cache.js";
 import type { AppDeps } from "../deps.js";
 
 /** Evals switch these for the ablation table; the app uses all on. Claim verification is never switched off. */
 export type AskOptions = { mode: "vector" | "hybrid"; rerank: boolean; gates: boolean };
 
-export type AskDeps = Pick<AppDeps, "pool" | "ai" | "spend" | "tracer"> & { caches?: Caches };
+export type AskDeps = Pick<AppDeps, "pool" | "ai" | "spend" | "tracer"> & {
+  caches?: Caches;
+  /** "free" prices the answer's reservation under Flash-Lite, the model the providers then use. Default "paid". */
+  tier?: GeminiTier;
+};
+
+/** What ask() returns. `busy`: the question ended because the AI provider is rate limited; `retryAt` is set for a daily quota. */
+export type AskResult = { messageId: string; status: AskStatus; busy?: { retryAt: Date | null } };
 
 const NO_TRACER = noopTracer();
 
@@ -225,7 +236,7 @@ export function ask(
   emit: (e: SseEvent) => void,
   signal: AbortSignal,
   opts: AskOptions = ALL_ON,
-): Promise<{ messageId: string; status: AskStatus }> {
+): Promise<AskResult> {
   const tracer: Tracer = deps.tracer ?? NO_TRACER;
   return tracer.trace(
     "question",
@@ -249,7 +260,7 @@ async function askTraced(
   signal: AbortSignal,
   opts: AskOptions,
   trace: Span,
-): Promise<{ messageId: string; status: AskStatus }> {
+): Promise<AskResult> {
   const { pool, spend } = deps;
   const { userId, question } = i;
   const documentIds = i.documentIds?.length ? i.documentIds : undefined;
@@ -293,11 +304,16 @@ async function askTraced(
   async function charged<T>(kind: UsageKind, estimate: number, call: () => Promise<T>): Promise<T> {
     await spend.reserve("chat", estimate);
     const before = spent.get(kind) ?? { usd: 0, calls: 0 };
+    let refused = false;
     try {
       return await call();
+    } catch (error) {
+      refused = isAiBusy(error); // a rate-limited call was refused, not billed: it is refunded like any failed call
+      throw error;
     } finally {
       const after = spent.get(kind) ?? { usd: 0, calls: 0 };
-      await spend.settle("chat", estimate, after.calls > before.calls ? after.usd - before.usd : estimate);
+      const actual = after.calls > before.calls ? after.usd - before.usd : refused ? 0 : estimate;
+      await spend.settle("chat", estimate, actual);
     }
   }
 
@@ -335,8 +351,9 @@ async function askTraced(
     return charged("judge", estimate, async () => {
       try {
         return await withDeadline(() => providers.judge.sufficiency(query, context), signal, RAG.judgeTimeoutMs);
-      } catch {
+      } catch (error) {
         signal.throwIfAborted();
+        if (isAiBusy(error)) throw error; // the provider is rate limited: the answer call would be too
         // No verdict: go on to the answer. Nothing unverified can come of it, since every claim is still checked.
         return null;
       }
@@ -345,7 +362,7 @@ async function askTraced(
 
   /** Streams the answer, verifying claim by claim; if the stream breaks, asks once for the whole answer (option B). */
   async function generate(prompt: Prompt, units: ContextUnit[]): Promise<Outcome> {
-    const estimate = costOf(MODELS.flash, promptTokens(prompt), MAX_OUTPUT.answer);
+    const estimate = costOf(tierModels(deps.tier).answer, promptTokens(prompt), MAX_OUTPUT.answer);
     let ending: { status: "answered" | "partial" | "insufficient"; missing: string | null };
     try {
       ending = await charged("answer", estimate, async () => {
@@ -357,7 +374,7 @@ async function askTraced(
         return parser.end();
       });
     } catch (error) {
-      if (signal.aborted || error instanceof BudgetExhaustedError) throw error;
+      if (signal.aborted || error instanceof BudgetExhaustedError || isAiBusy(error)) throw error;
       // The stream broke: a dropped connection, malformed JSON, or JSON cut off at the output limit. Claims already
       // emitted stay; the whole answer's claims are verified again and only new ones are emitted.
       ending = await charged("answer", estimate, async () => {
@@ -394,8 +411,9 @@ async function askTraced(
           RAG.rewriteTimeoutMs,
         );
         return out.replace(/\s+/g, " ").trim().slice(0, RAG.rewriteMaxChars) || question;
-      } catch {
+      } catch (error) {
         signal.throwIfAborted();
+        if (isAiBusy(error)) throw error;
         return question;
       }
     });
@@ -628,6 +646,7 @@ async function askTraced(
 
   let outcome: Outcome;
   let unexpected: { error: unknown } | null = null;
+  let busy: AskResult["busy"];
   try {
     try {
       outcome = await pipeline();
@@ -637,6 +656,17 @@ async function askTraced(
   } catch (error) {
     if (signal.aborted) {
       outcome = { status: "interrupted", missing: null };
+    } else if (isAiBusy(error)) {
+      const daily = error instanceof QuotaExhaustedError;
+      const seconds = daily ? (error.retryAt.getTime() - Date.now()) / 1000 : error.retryAfterMs / 1000;
+      emit({
+        type: "error",
+        code: "ai_busy",
+        message: daily ? AI_BUSY_TOMORROW_MESSAGE : ERROR_MESSAGES.ai_busy,
+        retryAfterSeconds: Math.max(1, Math.ceil(seconds)),
+      });
+      busy = { retryAt: daily ? error.retryAt : null };
+      outcome = { status: "failed", missing: null };
     } else if (error instanceof BudgetExhaustedError) {
       emit({ type: "error", code: "budget_exhausted", message: BUDGET_MESSAGE });
       outcome = { status: "failed", missing: null };
@@ -674,5 +704,5 @@ async function askTraced(
   if (outcome.status !== "failed") {
     emit({ type: "done", status: outcome.status, missing: outcome.missing, partlySearchable: partly, messageId });
   }
-  return { messageId, status: outcome.status };
+  return { messageId, status: outcome.status, ...(busy ? { busy } : {}) };
 }
