@@ -46,10 +46,13 @@ export type PdfLimits = {
   /** Heap cap of the thread (old generation), in MB. */
   heapMb: number;
 };
-/** The defaults, with the thread's heap cap from PDF_HEAP_MB (a small host needs less than 512). */
+/**
+ * The defaults, overridable for a small host: PDF_HEAP_MB (heap cap), PDF_EXTRACT_MS and PDF_RENDER_MS (deadlines; on
+ * Render's 0.1 CPU a 114-page PDF's text layer takes about 52 s).
+ */
 export const pdfLimitsFromEnv = (env: NodeJS.ProcessEnv): PdfLimits => ({
-  extractMs: 120_000,
-  renderMs: 30_000,
+  extractMs: positiveIntFromEnv(env.PDF_EXTRACT_MS, 120_000),
+  renderMs: positiveIntFromEnv(env.PDF_RENDER_MS, 30_000),
   heapMb: positiveIntFromEnv(env.PDF_HEAP_MB, 512),
 });
 export const DEFAULT_PDF_LIMITS: PdfLimits = pdfLimitsFromEnv(process.env);

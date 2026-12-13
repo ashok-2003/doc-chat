@@ -28,6 +28,11 @@ services:
         value: "192"
       - key: PDF_HEAP_MB
         value: "160"
+      # 0.1 CPU: a 114-page PDF's text layer takes about 52 s; the 120 s / 30 s defaults are too tight for 300 pages.
+      - key: PDF_EXTRACT_MS
+        value: "300000"
+      - key: PDF_RENDER_MS
+        value: "90000"
       - key: INSPECT_HEAP_MB
         value: "128"
       - key: INSPECT_CONCURRENCY

@@ -113,6 +113,12 @@ describe("env knobs keep their defaults", () => {
     expect(pdfLimitsFromEnv({ PDF_HEAP_MB: "256" }).heapMb).toBe(256);
     expect(pdfLimitsFromEnv({ PDF_HEAP_MB: "junk" }).heapMb).toBe(512);
     expect(pdfLimitsFromEnv({ PDF_HEAP_MB: "0" }).heapMb).toBe(512);
+    expect(pdfLimitsFromEnv({})).toMatchObject({ extractMs: 120_000, renderMs: 30_000 });
+    expect(pdfLimitsFromEnv({ PDF_EXTRACT_MS: "300000", PDF_RENDER_MS: "90000" })).toMatchObject({
+      extractMs: 300_000,
+      renderMs: 90_000,
+    });
+    expect(pdfLimitsFromEnv({ PDF_EXTRACT_MS: "junk" }).extractMs).toBe(120_000);
   });
   it("INGEST_CONCURRENCY: 2 unless set", () => {
     expect(ingestConcurrency({})).toBe(2);
