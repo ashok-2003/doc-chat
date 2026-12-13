@@ -150,11 +150,12 @@ describe("withRetry", () => {
     const sleeps: number[] = [];
     const call = vi.fn().mockRejectedValue(new TransientRateLimit());
     await withRetry(call, BACKGROUND_RETRY, undefined, { ...env(sleeps), random: () => 0 }).catch(() => {});
-    // jitter 0 gives half of base * 2^n: 1000, 2000, 4000, 8000, 16000
-    expect(sleeps).toEqual([1_000, 2_000, 4_000, 8_000, 16_000]);
+    // jitter 0 gives half of base * 2^n; the waits add up past a minute, so a per-minute window can reopen
+    expect(sleeps).toEqual([5_000, 10_000, 20_000, 40_000, 80_000]);
     const full: number[] = [];
     await withRetry(call, BACKGROUND_RETRY, undefined, { ...env(full), random: () => 1 }).catch(() => {});
-    expect(full).toEqual([2_000, 4_000, 8_000, 16_000, 32_000]);
+    // full jitter: the fifth wait is capped at maxDelayMs
+    expect(full).toEqual([10_000, 20_000, 40_000, 80_000, 90_000]);
   });
 
   it("stops waiting when the caller aborts", async () => {

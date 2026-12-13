@@ -24,12 +24,16 @@ export const INTERACTIVE_RETRY: RetryPolicy = {
   baseDelayMs: 500,
 };
 
-/** The worker and the evals: honour the provider's retryDelay up to 90 s per wait, about 6 attempts. */
+/**
+ * The worker and the evals: honour the provider's retryDelay up to 90 s per wait, about 6 attempts. Without a
+ * retryDelay the backoff starts at 10 s, so its waits outlast a per-minute window (from 2 s they gave up after about
+ * 46 s, inside the same minute, and a large upload on the free tier never finished embedding).
+ */
 export const BACKGROUND_RETRY: RetryPolicy = {
   maxAttempts: 6,
   maxDelayMs: 90_000,
   maxTotalWaitMs: 6 * 90_000,
-  baseDelayMs: 2_000,
+  baseDelayMs: 10_000,
 };
 
 /** Test seams: the clock, the randomness and the waiting. */
