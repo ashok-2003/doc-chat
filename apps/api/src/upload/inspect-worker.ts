@@ -1,5 +1,5 @@
 // PDF inspection in a worker thread: pdf.js runs on untrusted bytes, so a hostile file can burn memory or time. The
-// worker has a 256 MB heap cap by default and a 10 s deadline; either one ends the worker, never the API.
+// worker has a 256 MB heap cap and a 10 s deadline by default; either one ends the worker, never the API.
 //
 // One file, two roles. In the main thread it exports `inspectPdfFile`; started as a Worker (workerData.job ===
 // "inspect-pdf") it reads the temp file at workerData.path itself, so no multi-MB buffer is copied across threads.
@@ -13,7 +13,8 @@ import { isMainThread, parentPort, Worker, workerData } from "node:worker_thread
 import { EncryptedPdfError, inspectPdf } from "@doc-chat/rag";
 import { positiveIntFromEnv } from "@doc-chat/shared";
 
-export const INSPECT_TIMEOUT_MS = 10_000;
+/** The inspection deadline; INSPECT_TIMEOUT_MS raises it on a slow host (Render's free 0.1 CPU needs about 25 s for a 1.3 MB PDF). */
+export const INSPECT_TIMEOUT_MS = positiveIntFromEnv(process.env.INSPECT_TIMEOUT_MS, 10_000);
 /** Heap cap of the inspection thread; INSPECT_HEAP_MB lowers it on a small host (Render's free plan has 512 MB in all). */
 export const MAX_HEAP_MB = positiveIntFromEnv(process.env.INSPECT_HEAP_MB, 256);
 

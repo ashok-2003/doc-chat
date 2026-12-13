@@ -32,6 +32,12 @@ services:
         value: "128"
       - key: INSPECT_CONCURRENCY
         value: "1"
+      # 0.1 CPU: inspecting a 1.3 MB PDF takes about 25 s (measured in this image), so the 10 s default refused every PDF.
+      # Deadline plus wait stay under the edge's 100 s response limit.
+      - key: INSPECT_TIMEOUT_MS
+        value: "60000"
+      - key: INSPECT_WAIT_MS
+        value: "25000"
       - key: INGEST_CONCURRENCY
         value: "1"
       - key: DB_POOL_MAX

@@ -49,6 +49,9 @@ const once = (fn: () => void): (() => void) => {
   };
 };
 
-/** At most INSPECT_CONCURRENCY (default 3) inspections at once; wait at most 15 s. */
+/** At most INSPECT_CONCURRENCY (default 3) inspections at once; wait at most INSPECT_WAIT_MS (default 15 s). */
 export const defaultLimiter = (env: NodeJS.ProcessEnv = process.env): Limiter =>
-  createLimiter({ max: positiveIntFromEnv(env.INSPECT_CONCURRENCY, 3), maxWaitMs: 15_000 });
+  createLimiter({
+    max: positiveIntFromEnv(env.INSPECT_CONCURRENCY, 3),
+    maxWaitMs: positiveIntFromEnv(env.INSPECT_WAIT_MS, 15_000),
+  });

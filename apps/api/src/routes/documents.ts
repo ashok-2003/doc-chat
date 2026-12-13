@@ -78,7 +78,10 @@ export function documentsRouter(deps: AppDeps, requireUser: RequestHandler, log:
       let pages: number | null = null;
       if (kind === "pdf") {
         const release = await limiter.acquire();
+        const started = Date.now();
         const verdict = await inspectPdfFile(file.path).finally(release);
+        // Ids and timing only: an "ms" near INSPECT_TIMEOUT_MS means the deadline, not the file, refused it.
+        if (verdict.kind !== "ok") log.warn({ userId, verdict: verdict.kind, ms: Date.now() - started }, "pdf_refused");
         if (verdict.kind === "encrypted") throw new HttpError(422, "encrypted_pdf");
         if (verdict.kind === "corrupt") throw new HttpError(422, "corrupt_file");
         if (verdict.pages > LIMITS.file.maxPages) throw new HttpError(422, "too_many_pages");
