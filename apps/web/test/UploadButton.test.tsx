@@ -3,7 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ERROR_MESSAGES } from "@doc-chat/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { UploadButton } from "@/components/documents/UploadButton";
+import { PendingUploads, UploadButton } from "@/components/documents/UploadButton";
 import { toast } from "sonner";
 import { doc } from "./fixtures";
 
@@ -14,6 +14,9 @@ function setup(usage = { documents: 0, bytes: 0 }) {
   render(
     <QueryClientProvider client={client}>
       <UploadButton usage={usage} />
+      <ul>
+        <PendingUploads />
+      </ul>
     </QueryClientProvider>,
   );
   return screen.getByTestId("file-input") as HTMLInputElement;
@@ -44,6 +47,32 @@ describe("UploadButton", () => {
     expect(init?.method).toBe("POST");
     expect(init?.credentials).toBe("include");
     expect((init?.body as FormData).get("file")).toBeInstanceOf(File);
+  });
+
+  it("shows each file as uploading until the server answers", async () => {
+    let answer!: (r: Response) => void;
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise<Response>((r) => (answer = r)));
+    const input = setup();
+    await userEvent.upload(input, new File(["%PDF"], "lease.pdf", { type: "application/pdf" }));
+    const button = await screen.findByRole("button", { name: /Uploading/ });
+    expect(button).toBeDisabled();
+    expect(button.querySelector("[data-spinner]")).not.toBeNull();
+    const card = screen.getByRole("status");
+    expect(card).toHaveTextContent("lease.pdf");
+    expect(card).toHaveTextContent("Uploading and checking the file...");
+    answer(new Response(JSON.stringify({ document: doc("queued") }), { status: 201 }));
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(screen.getByRole("button", { name: /Upload/ })).toBeEnabled();
+  });
+
+  it("shows every file of a multiple upload, not only the last", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(() => new Promise<Response>(() => {}));
+    const input = setup();
+    await userEvent.upload(input, [
+      new File(["a"], "a.txt", { type: "text/plain" }),
+      new File(["b"], "b.txt", { type: "text/plain" }),
+    ]);
+    await waitFor(() => expect(screen.getAllByRole("status")).toHaveLength(2));
   });
 
   it("shows the server's message when the upload is refused", async () => {

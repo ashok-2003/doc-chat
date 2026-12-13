@@ -11,6 +11,11 @@ describe("DocumentCard", () => {
     expect(screen.getByText("v1")).toBeInTheDocument();
   });
 
+  it("says a new version is uploading while its request is in flight", () => {
+    render(<DocumentCard d={doc("ready")} uploadingVersion />);
+    expect(screen.getByRole("status")).toHaveTextContent("Uploading new version...");
+  });
+
   it("shows a failure reason", () => {
     render(<DocumentCard d={doc("failed", {}, { error: "This PDF is password protected." })} />);
     expect(screen.getByText("Failed")).toBeInTheDocument();

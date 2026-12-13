@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AnswerMessage } from "@/components/chat/AnswerMessage";
 import { StatusLine } from "@/components/documents/StatusLine";
@@ -17,22 +17,32 @@ function status(d: ReturnType<typeof doc>) {
 }
 
 describe("StatusLine, one row per status", () => {
-  it("queued: grey dot and the word", () => {
+  it("queued: grey spinner and the word", () => {
     const el = status(doc("queued"));
     expect(el).toHaveTextContent("Queued");
-    expect(el.querySelector("[data-dot]")).toHaveClass("bg-status-neutral");
+    expect(el.querySelector("[data-spinner]")).toHaveClass("text-status-neutral");
+    expect(el.querySelector("[data-dot]")).toBeNull();
   });
 
-  it("reading: amber dot, progress and AI-reader count", () => {
+  it("reading: amber spinner, progress and AI-reader count", () => {
     const el = status(doc("reading", { pagesDone: 12, pagesTotal: 40, pagesAiRead: 3 }));
     expect(el).toHaveTextContent("Reading 12 / 40 pages · 3 sent to AI reader");
-    expect(el.querySelector("[data-dot]")).toHaveClass("bg-status-amber");
+    expect(el.querySelector("[data-spinner]")).toHaveClass("text-status-amber");
   });
 
-  it("indexing: amber dot", () => {
+  it("indexing: amber spinner", () => {
     const el = status(doc("indexing"));
     expect(el).toHaveTextContent("Indexing");
-    expect(el.querySelector("[data-dot]")).toHaveClass("bg-status-amber");
+    expect(el.querySelector("[data-spinner]")).toHaveClass("text-status-amber");
+  });
+
+  it("a finished or waiting status keeps a still dot, no spinner", () => {
+    for (const st of ["ready", "failed", "waiting_budget"] as const) {
+      const el = status(doc(st));
+      expect(el.querySelector("[data-spinner]")).toBeNull();
+      expect(el.querySelector("[data-dot]")).not.toBeNull();
+      cleanup();
+    }
   });
 
   it("ready: green dot; no reuse line for v1", () => {

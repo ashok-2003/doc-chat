@@ -4,6 +4,7 @@ import { PROCESSING_STATUSES, type DocumentDto } from "@doc-chat/shared";
 import { FileText, MoreHorizontal } from "lucide-react";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,6 +20,7 @@ export function DocumentCard({
   onDelete,
   onUploadVersion,
   nextVersionNo,
+  uploadingVersion = false,
 }: {
   d: DocumentDto;
   onDelete?: (id: string) => void;
@@ -26,11 +28,13 @@ export function DocumentCard({
   onUploadVersion?: (id: string, file: File) => void;
   /** The version number "Replace" would give a version waiting for that decision. */
   nextVersionNo?: number;
+  /** A new version of this document is on its way to the server. */
+  uploadingVersion?: boolean;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [history, setHistory] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  const busy = PROCESSING_STATUSES.includes(d.latest.status);
+  const busy = uploadingVersion || PROCESSING_STATUSES.includes(d.latest.status);
   return (
     <li className="flex gap-2 rounded-lg border bg-canvas p-3">
       <FileText className="mt-0.5 size-4 shrink-0 text-ink-muted" aria-hidden />
@@ -41,6 +45,12 @@ export function DocumentCard({
         <div className="mt-0.5">
           <StatusLine d={d} nextVersionNo={nextVersionNo} />
         </div>
+        {uploadingVersion && (
+          <p role="status" className="mt-1 flex items-center gap-1.5 text-xs text-ink">
+            <Spinner className="size-3 text-action" />
+            Uploading new version...
+          </p>
+        )}
       </div>
       {onDelete && (
         <>

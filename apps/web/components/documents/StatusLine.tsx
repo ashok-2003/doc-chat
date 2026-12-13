@@ -1,4 +1,5 @@
 import type { DocumentDto, VersionStatus } from "@doc-chat/shared";
+import { Spinner } from "@/components/ui/spinner";
 import { NewVersionPrompt } from "./NewVersionPrompt";
 
 const DOT: Record<VersionStatus, string> = {
@@ -10,6 +11,13 @@ const DOT: Record<VersionStatus, string> = {
   waiting_budget: "bg-status-amber",
   needs_decision: "bg-status-amber",
   superseded: "bg-status-neutral",
+};
+
+/** Statuses the server is working on right now: these spin. Waiting and finished ones keep a still dot. */
+const WORKING: Partial<Record<VersionStatus, string>> = {
+  queued: "text-status-neutral",
+  reading: "text-status-amber",
+  indexing: "text-status-amber",
 };
 
 const WORD: Record<VersionStatus, string> = {
@@ -27,7 +35,7 @@ function N({ children }: { children: React.ReactNode }) {
   return <span className="num">{children}</span>;
 }
 
-/** A status dot, always with its word, plus the detail for that status (a new version waiting for an answer asks for it here). Colour never carries the meaning alone. */
+/** A status dot (a spinner while the server works), always with its word, plus the detail for that status (a new version waiting for an answer asks for it here). Colour never carries the meaning alone. */
 export function StatusLine({ d, nextVersionNo }: { d: DocumentDto; nextVersionNo?: number }) {
   const v = d.latest;
   const { pagesDone, pagesTotal, pagesAiRead, pagesReused, partial } = v.stats;
@@ -39,7 +47,11 @@ export function StatusLine({ d, nextVersionNo }: { d: DocumentDto; nextVersionNo
           <span className="sr-only">{WORD[v.status]}</span>
         ) : (
           <span className="inline-flex items-center gap-1.5 text-ink">
-            <span data-dot className={`size-2 shrink-0 rounded-full ${DOT[v.status]}`} aria-hidden />
+            {WORKING[v.status] ? (
+              <Spinner className={`size-3 ${WORKING[v.status]}`} />
+            ) : (
+              <span data-dot className={`size-2 shrink-0 rounded-full ${DOT[v.status]}`} aria-hidden />
+            )}
             <span>
               {WORD[v.status]}
               {v.status === "reading" && pagesTotal !== undefined && (

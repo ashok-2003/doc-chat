@@ -1,7 +1,7 @@
 "use client";
 
 import { LIMITS, checkFileClientSide } from "@doc-chat/shared";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
 import type { DocumentDto } from "@doc-chat/shared";
 import { toast } from "sonner";
 import { deleteDocument, uploadVersion } from "@/lib/api";
@@ -10,7 +10,9 @@ import { DOCUMENTS_KEY, useDocuments } from "@/lib/use-documents";
 import { DocumentCard } from "./DocumentCard";
 import { FreeTierNotice } from "@/components/usage/FreeTierNotice";
 import { UsagePanel } from "@/components/usage/UsagePanel";
-import { UploadButton } from "./UploadButton";
+import { PendingUploads, UploadButton, usePendingUploads } from "./UploadButton";
+
+const VERSION_UPLOAD_KEY = ["upload-version"] as const;
 
 export function DocumentsPane() {
   const { data, isPending, isError, error, refetch } = useDocuments();
@@ -26,6 +28,7 @@ export function DocumentsPane() {
   });
 
   const addVersion = useMutation({
+    mutationKey: VERSION_UPLOAD_KEY,
     mutationFn: ({ id, file }: { id: string; file: File }) => uploadVersion(id, file),
     onSuccess: () => client.invalidateQueries({ queryKey: DOCUMENTS_KEY }),
     onError: (err) => toast.error(retryMessage(err)),
@@ -37,8 +40,14 @@ export function DocumentsPane() {
     else addVersion.mutate({ id, file });
   }
 
+  const uploading = usePendingUploads().length > 0;
+  const versionUploads = useMutationState({
+    filters: { mutationKey: VERSION_UPLOAD_KEY, status: "pending" },
+    select: (m) => (m.state.variables as { id: string }).id,
+  });
+
   const usage = data?.usage ?? { documents: 0, bytes: 0 };
-  const empty = data && data.documents.length === 0;
+  const empty = data && data.documents.length === 0 && !uploading;
 
   return (
     <section aria-label="Your documents" className="flex h-full min-h-0 flex-col">
@@ -75,8 +84,9 @@ export function DocumentsPane() {
             <UploadButton usage={usage} label="Upload a document" variant="default" />
           </div>
         )}
-        {data && data.documents.length > 0 && (
+        {data && (data.documents.length > 0 || uploading) && (
           <ul className="flex flex-col gap-2">
+            <PendingUploads />
             {data.documents.map((d) => (
               <DocumentCard
                 key={d.id}
@@ -84,6 +94,7 @@ export function DocumentsPane() {
                 onDelete={(id) => remove.mutate(id)}
                 onUploadVersion={onUploadVersion}
                 nextVersionNo={nextVersionNo(data.documents, d)}
+                uploadingVersion={versionUploads.includes(d.id)}
               />
             ))}
           </ul>
