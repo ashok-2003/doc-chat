@@ -31,6 +31,10 @@ nowhere else, never into git.
   for PDF, DOCX, TXT and MD), `INSPECT_HEAP_MB=128` and `INSPECT_CONCURRENCY=1` (the upload-inspection thread),
   `INGEST_CONCURRENCY=1`, `DB_POOL_MAX=5`. They were set without a local 512 MB measurement, to deploy sooner; watch
   the service's Metrics tab during the first ingests and lower them, or the file limits, if memory nears 512 MB.
+- **Deadline knobs** (`render.yaml`): `INSPECT_TIMEOUT_MS=60000` and `INSPECT_WAIT_MS=25000` (the upload check; at
+  0.1 CPU a 1.3 MB PDF takes about 25 s, so the 10 s default refused every PDF), `PDF_EXTRACT_MS=300000` and
+  `PDF_RENDER_MS=90000` (the parser thread; a 114-page PDF's text takes about 52 s). A refused PDF logs `pdf_refused`
+  with its timing: an `ms` near the deadline means the deadline, not the file, refused it.
 - **The $5/day AI budget is not an environment variable.** It is fixed in code (`packages/shared/src/limits.ts`,
   `LIMITS.budget`), enforced by `packages/ai/src/spend-guard.ts`. Also set a spend cap in the Google AI Studio and Voyage
   dashboards as a second layer.

@@ -154,6 +154,12 @@ The live site runs on a $0 budget. Each point below is a cost of that choice.
   `DB_POOL_MAX=5`, chosen conservatively to ship sooner. A file that outgrows its thread fails on its own; the process
   keeps serving. A local boot under `--memory=512m --cpus=0.1` was healthy in
   about 57 s and used 156 MiB idle. Memory during a large ingest has not been measured.
+- **Longer deadlines on 0.1 CPU.** On Render, checking a 1.3 MB PDF before accepting it takes about 25 s and reading a
+  114-page PDF's text about 52 s (measured in the same image at `--cpus=0.1`). Until 13 Dec the 10 s check deadline
+  refused every PDF on the live demo. `render.yaml` now sets `INSPECT_TIMEOUT_MS=60000`, `INSPECT_WAIT_MS=25000`,
+  `PDF_EXTRACT_MS=300000` and `PDF_RENDER_MS=90000`, so an upload request still ends under the edge's 100 s limit. The
+  cost: a large PDF takes about 30 s to be accepted, and the 114-page lease took about 8 minutes to be ready, most of it
+  waiting on the free tier's per-minute embedding limit.
 - **Free Gemini tier (`GEMINI_TIER=free`).** Flash-Lite writes answers and reads hard pages, because Flash on the free tier
   allowed 20 requests a day and took 11 to 35 s to a first token. Flash-Lite allows 500 requests a day; when a daily
   quota runs out, ingests pause and questions are refused with a clear message until 08:00 UTC. On the free tier Google
